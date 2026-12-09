@@ -5,9 +5,9 @@ import crypto from 'crypto';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { TelegramClient } from 'telegram';
-import { StringSession } from 'telegram/sessions/index.js';
-import { NewMessage } from 'telegram/events/index.js';
+import { TelegramClient } from 'teleproto';
+import { StringSession } from 'teleproto/sessions';
+import { NewMessage } from 'teleproto/events';
 import {
   useSupabase, loadState, saveState, uploadMedia, downloadMedia, removeMedia, signedMediaUrl, listMediaFiles,
 } from './db.js';
@@ -67,15 +67,27 @@ async function flushState() {
   if (flushPending) { clearTimeout(flushTimer); flushTimer = setTimeout(flushState, retryDelay); }
 }
 
+const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
 const client = new TelegramClient(
   new StringSession(process.env.TG_SESSION || (fs.existsSync(SESS) ? fs.readFileSync(SESS, 'utf8') : '')),
-  Number(API_ID), API_HASH, { connectionRetries: 5 }
+  Number(API_ID), API_HASH, { connectionRetries: 5, useWSS: true, requestRetries: 3 }
 );
 let state = 'idle', waiter = null, lastError = '';
 const entities = new Map();
 const listeners = new Set();
 const push = (d) => listeners.forEach((l) => visible(l.user, d.chatId) && l.res.write(`data: ${JSON.stringify(d)}\n\n`));
 const ask = (s) => new Promise((res) => { state = s; waiter = res; });
+let wd = null;
+const watchdog = () => {
+  clearTimeout(wd);
+  wd = setTimeout(() => {
+    if (state !== 'connecting') return;
+    state = 'idle'; waiter = null;
+    lastError = 'Telegram n’a pas répondu à temps. Réessaie.';
+    console.error('Telegram : délai dépassé pendant la connexion.');
+    client.disconnect().catch(() => {});
+  }, 45000);
+};
 
 let cache = [], cacheAt = 0;
 async function listDialogs() {
@@ -244,8 +256,8 @@ app.use('/api', (req, res, next) => {
 });
 
 app.get('/api/status', (req, res) => res.json({ state, error: lastError, role: req.user.role, name: req.user.name, access: accessOf(req.user) }));
-app.post('/api/tg/phone', admin, (req, res) => { lastError = ''; state = 'connecting'; login(req.body.phone); res.json({ ok: true }); });
-const feed = (req, res) => { const w = waiter; waiter = null; state = 'connecting'; w?.(req.body.value); res.json({ ok: true }); };
+app.post('/api/tg/phone', admin, (req, res) => { lastError = ''; state = 'connecting'; watchdog(); login(req.body.phone); res.json({ ok: true }); });
+const feed = (req, res) => { const w = waiter; waiter = null; state = 'connecting'; watchdog(); w?.(req.body.value); res.json({ ok: true }); };
 app.post('/api/tg/code', admin, feed);
 app.post('/api/tg/password', admin, feed);
 
@@ -633,10 +645,16 @@ async function boot() {
 
   try {
     if (process.env.TG_SESSION || fs.existsSync(SESS)) {
-      await client.connect();
-      if (await client.checkAuthorization()) await ready();
+      console.log('Telegram : connexion avec la session enregistrée…');
+      await withTimeout(client.connect(), 30000, 'Telegram ne répond pas (connexion)');
+      const ok = await withTimeout(client.checkAuthorization(), 30000, 'Telegram ne répond pas (vérification de la session)');
+      if (ok) { console.log('Telegram : session valide.'); await ready(); }
+      else { lastError = 'Session Telegram refusée : connecte-toi avec ton numéro, puis copie la nouvelle TG_SESSION.'; console.error('Telegram :', lastError); }
+    } else {
+      console.log('Telegram : aucune session, connexion par numéro requise.');
     }
   } catch (e) {
+    lastError = e.message;
     console.error('Connexion Telegram :', e.message);
   }
 }
