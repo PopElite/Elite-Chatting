@@ -1,0 +1,15 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "20"
+
+# Application monopage : toutes les routes retombent sur index.html.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+# Définir VITE_API_URL dans Netlify > Site settings > Environment variables,
+# par exemple https://mon-api.onrender.com (sans slash final).

@@ -1,0 +1,39 @@
+# Déploiement du serveur Node sur Render (offre gratuite).
+# Render lit ce fichier si le dépôt est connecté en "Blueprint".
+services:
+  - type: web
+    name: telegram-cms
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      # À renseigner dans Render > Environment (secrets, jamais dans le dépôt)
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: APP_PASSWORD
+        sync: false
+      - key: TG_SESSION
+        sync: false
+      # URL du front Netlify, ex. https://mon-cms.netlify.app
+      - key: CORS_ORIGIN
+        sync: false
+      # Stockage durable Supabase (recommandé) : renseigner les deux pour l'activer
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: media
+      - key: HOST
+        value: "0.0.0.0"
+
+# NOTE offre gratuite : le disque est éphémère (data/ et médias sont perdus à chaque
+# redéploiement/mise en veille). La session survit via TG_SESSION.
+# Pour un stockage durable : disque persistant Render (payant) + DATA_DIR=/var/data,
+# ou migration des données/médias vers Supabase (voir supabase/schema.sql).
