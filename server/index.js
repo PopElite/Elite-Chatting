@@ -67,17 +67,19 @@ async function flushState() {
   if (flushPending) { clearTimeout(flushTimer); flushTimer = setTimeout(flushState, retryDelay); }
 }
 
+process.on('unhandledRejection', (e) => console.error('Rejet non géré :', e?.message || e));
+process.on('uncaughtException', (e) => console.error('Exception non gérée :', e?.message || e));
 const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
-const client = new TelegramClient(
-  new StringSession(process.env.TG_SESSION || (fs.existsSync(SESS) ? fs.readFileSync(SESS, 'utf8') : '')),
-  Number(API_ID), API_HASH, { connectionRetries: 5, useWSS: true, requestRetries: 3 }
-);
+const TG_OPTS = { connectionRetries: 10, useWSS: true, requestRetries: 3, autoReconnect: true };
+const makeClient = (sess) => new TelegramClient(new StringSession(sess || ''), Number(API_ID), API_HASH, TG_OPTS);
+const fileSession = () => { try { return fs.existsSync(SESS) ? fs.readFileSync(SESS, 'utf8').trim() : ''; } catch { return ''; } };
+let client = makeClient(process.env.TG_SESSION || fileSession());
 let state = 'idle', waiter = null, lastError = '';
 const entities = new Map();
 const listeners = new Set();
 const push = (d) => listeners.forEach((l) => visible(l.user, d.chatId) && l.res.write(`data: ${JSON.stringify(d)}\n\n`));
 const ask = (s) => new Promise((res) => { state = s; waiter = res; });
-let wd = null;
+let wd = null, lastLogin = 0, lastAttempt = 0, fails = 0;
 const watchdog = () => {
   clearTimeout(wd);
   wd = setTimeout(() => {
@@ -103,7 +105,7 @@ async function listDialogs() {
 }
 async function ready() {
   state = 'ready';
-  await listDialogs();
+  await listDialogs().catch((e) => console.error('Telegram (conversations) :', e.message));
   client.addEventHandler((ev) => {
     const m = ev.message;
     cacheAt = 0;
@@ -112,7 +114,10 @@ async function ready() {
   }, new NewMessage({}));
 }
 async function login(phone) {
+  lastLogin = Date.now();
   try {
+    try { await withTimeout(client.disconnect(), 5000, 'x'); } catch {}
+    client = makeClient('');
     await client.start({
       phoneNumber: async () => phone,
       phoneCode: () => ask('need_code'),
@@ -121,11 +126,8 @@ async function login(phone) {
     });
     const saved = client.session.save();
     try { fs.writeFileSync(SESS, saved); } catch (e) { console.warn('Session non écrite sur disque :', e.message); }
-    if (!process.env.TG_SESSION) {
-      console.warn('\n=== SESSION TELEGRAM (à copier une fois dans la variable TG_SESSION) ===');
-      console.warn('TG_SESSION=' + saved);
-      console.warn('====================================================================\n');
-    }
+    store.tgSession = saved; saveStore();
+    console.log('Telegram : connecté, session enregistrée.');
     lastError = '';
     await ready();
   } catch (e) { lastError = e.message; state = 'idle'; }
@@ -625,6 +627,55 @@ async function migrateLocalMedia() {
   }
 }
 
+const sessionCandidates = () => [...new Set([store.tgSession, process.env.TG_SESSION, fileSession()].filter(Boolean))];
+async function connectTelegram() {
+  lastAttempt = Date.now();
+  const cands = sessionCandidates();
+  if (!cands.length) { state = 'idle'; console.log('Telegram : aucune session, connexion par numéro requise.'); return false; }
+  state = 'connecting';
+  for (const sess of cands) {
+    try {
+      console.log('Telegram : connexion avec une session enregistrée…');
+      try { await withTimeout(client.disconnect(), 5000, 'x'); } catch {}
+      client = makeClient(sess);
+      await withTimeout(client.connect(), 30000, 'Telegram ne répond pas (connexion)');
+      if (await withTimeout(client.checkAuthorization(), 30000, 'Telegram ne répond pas (vérification de la session)')) {
+        console.log('Telegram : session valide.');
+        if (store.tgSession !== sess) { store.tgSession = sess; saveStore(); }
+        lastError = '';
+        await ready();
+        return true;
+      }
+      console.error('Telegram : session refusée.');
+      lastError = 'Session Telegram expirée.';
+    } catch (e) { console.error('Telegram :', e.message); lastError = e.message; }
+  }
+  state = 'idle';
+  return false;
+}
+function supervise() {
+  setInterval(async () => {
+    try {
+      if (state === 'ready') {
+        try { await withTimeout(client.getMe(), 20000, 'ping'); fails = 0; return; }
+        catch (e) {
+          fails++; console.error('Telegram : ping échoué (' + fails + ') :', e.message);
+          if (fails < 2) return;
+          fails = 0; console.log('Telegram : reconnexion…');
+          try { await withTimeout(client.disconnect(), 5000, 'x'); } catch {}
+          try {
+            await withTimeout(client.connect(), 30000, 'connexion');
+            if (await withTimeout(client.checkAuthorization(), 30000, 'vérification')) { console.log('Telegram : reconnecté.'); return; }
+          } catch (x) { console.error('Telegram : reconnexion échouée :', x.message); }
+          await connectTelegram();
+        }
+      } else if (state === 'idle' && sessionCandidates().length && Date.now() - lastLogin > 180000 && Date.now() - lastAttempt > 60000) {
+        await connectTelegram();
+      }
+    } catch (e) { console.error('Supervision Telegram :', e.message); }
+  }, 60000);
+}
+
 async function boot() {
   let raw = null;
   if (useSupabase) raw = await loadState();
@@ -637,26 +688,15 @@ async function boot() {
   // On écoute d'abord : l'hébergeur peut valider /api/health même si Telegram
   // met quelques secondes à se connecter ou si les médias migrent en arrière-plan.
   app.listen(PORT, HOST, () => console.log(`CMS prêt : http://${HOST}:${PORT} (données : ${useSupabase ? 'Supabase' : DATA_DIR})`));
+  if (process.env.RENDER_EXTERNAL_URL) setInterval(() => fetch(process.env.RENDER_EXTERNAL_URL + '/api/health').catch(() => {}), 8 * 60 * 1000);
 
   if (useSupabase) {
     saveStore(); // crée/rafraîchit app_state et les tables miroir
     await migrateLocalMedia();
   }
 
-  try {
-    if (process.env.TG_SESSION || fs.existsSync(SESS)) {
-      console.log('Telegram : connexion avec la session enregistrée…');
-      await withTimeout(client.connect(), 30000, 'Telegram ne répond pas (connexion)');
-      const ok = await withTimeout(client.checkAuthorization(), 30000, 'Telegram ne répond pas (vérification de la session)');
-      if (ok) { console.log('Telegram : session valide.'); await ready(); }
-      else { lastError = 'Session Telegram refusée : connecte-toi avec ton numéro, puis copie la nouvelle TG_SESSION.'; console.error('Telegram :', lastError); }
-    } else {
-      console.log('Telegram : aucune session, connexion par numéro requise.');
-    }
-  } catch (e) {
-    lastError = e.message;
-    console.error('Connexion Telegram :', e.message);
-  }
+  await connectTelegram();
+  supervise();
 }
 
 for (const sig of ['SIGTERM', 'SIGINT']) {
