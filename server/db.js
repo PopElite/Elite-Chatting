@@ -59,7 +59,10 @@ async function mirror(state) {
     chat_id, notes: text ?? '', tags: state.tags?.[chat_id] ?? [], updated_at: new Date().toISOString(),
   }));
   const scripts = (state.scripts || []).map((s, i) => ({
-    id: s.id, title: s.title ?? '', text: s.text ?? '', media: s.media ?? [], position: i,
+    id: s.id, title: s.title ?? '',
+    // Les scripts sont maintenant faits d'étapes : on met le texte des étapes bout à bout et la liste de leurs médias.
+    text: Array.isArray(s.steps) ? s.steps.map((st) => st.text || '').join('\n---\n') : (s.text ?? ''),
+    media: Array.isArray(s.steps) ? s.steps.flatMap((st) => st.media || []) : (s.media ?? []), position: i,
   }));
   const sales = (state.sales || []).map((s) => ({
     id: s.id, day: s.day, chat_id: s.chat, employee_id: s.emp ?? null,
