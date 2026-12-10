@@ -43,7 +43,7 @@ function Login({ onToken }) {
   return (
     <form className="gate" onSubmit={go}>
       <div className="logo-row"><Logo size={44} /><h1>Elite Chatting</h1></div>
-      <p>Connecte-toi avec ton nom. Le propriétaire utilise « admin ».</p>
+      <p>Connecte-toi pour accéder à ton espace.</p>
       <input autoFocus placeholder="Nom" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
       <input type="password" placeholder="Mot de passe" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
       {err && <p className="err">{err}</p>}
@@ -116,13 +116,13 @@ export default function App() {
   const send = (path, value) => api(path, 'POST', { value, phone: value }).catch((e) => setErr(e.message));
   const s = status.state;
   if (s === 'loading') return <div className="gate"><h1>Chargement…</h1></div>;
-  if (s !== 'ready' && status.role !== 'admin') return <div className="gate"><h1>Pas encore prêt</h1><p>L’administrateur doit d’abord connecter Telegram.</p><button onClick={logout}>Se déconnecter</button></div>;
-  if (s === 'ready' && status.role !== 'admin' && status.access === 'none') return <div className="gate"><h1>Accès non accordé</h1><p>L’administrateur doit t’ouvrir l’accès au compte de la modèle. Reviens après qu’il l’ait fait.</p><button onClick={logout}>Se déconnecter</button></div>;
+  if (s !== 'ready' && status.role !== 'admin') return <div className="gate"><h1>Connexion en cours</h1><p>Le service se connecte à Telegram. Cette page se met à jour toute seule.</p><button onClick={logout}>Se déconnecter</button></div>;
+  if (s === 'ready' && status.role !== 'admin' && status.access === 'none') return <div className="gate"><h1>Accès limité</h1><p>Ton compte n’a pas encore accès aux conversations.</p><button onClick={logout}>Se déconnecter</button></div>;
   if (s === 'ready') return <Shell api={api} token={token} role={status.role} name={status.name} logout={logout} />;
   if (s === 'need_code') return <Step title="Code Telegram" hint="Telegram t’a envoyé un code dans l’appli." label="Code" button="Valider" error={status.error} onSubmit={(v) => send('/tg/code', v)} />;
   if (s === 'need_password') return <Step title="Mot de passe Telegram" hint="Ton compte a une double authentification." label="Mot de passe" type="password" button="Valider" error={status.error} onSubmit={(v) => send('/tg/password', v)} />;
   if (s === 'connecting') return <div className="gate"><h1>Connexion…</h1></div>;
-  return <Step title="Connecter ton compte" hint="Ton numéro Telegram, avec l’indicatif (ex. +229…)." label="+229…" button="Recevoir le code" error={status.error || err} onSubmit={(v) => send('/tg/phone', v)} />;
+  return <Step title="Connecter ton compte" hint="Numéro du compte Telegram, avec l’indicatif du pays." label="Numéro de téléphone" button="Recevoir le code" error={status.error || err} onSubmit={(v) => send('/tg/phone', v)} />;
 }
 
 function Shell({ api, token, role, name, logout }) {
@@ -237,7 +237,7 @@ function MediaGrid({ list, token, sentIds, sel = [], setSel, onOne, preview }) {
             <Thumb m={m} token={token} preview={preview} /><small>{m.name}</small>{sentIds?.has(m.id) && <i>Déjà envoyé</i>}
           </button>
         ))}
-        {!shown.length && <p className="mute">Aucun média. Ajoute-en dans le Cloud.</p>}
+        {!shown.length && <p className="mute">Aucun média.</p>}
       </div>
     </>
   );
@@ -574,11 +574,11 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
         {!shown.length && <p className="empty">Aucune conversation ici.</p>}
       </aside>
       <main className="thread">
-        {!active ? <p className="empty">Choisis une conversation à gauche.</p> : (<>
+        {!active ? <p className="empty">Choisis une conversation.</p> : (<>
           <header>
             <button className="back" onClick={() => setActive(null)}>Retour</button>
             <button type="button" className="star" onClick={() => patchFan({ fav: !prof.fav })}>{prof.fav ? '★' : '☆'}</button>
-            {cur.name}
+            <span className="nm">{cur.name}</span>
             <span className={'dot' + (cur.online ? ' on' : '')} />
             <small className="st">{statusOf(cur)}</small>
             {prof.type && <em className={'ty ty-' + prof.type}>{TYPES[prof.type]}</em>}
@@ -654,90 +654,118 @@ function Media({ m, token, onDel }) {
 }
 
 function Cloud({ api, token, store, save }) {
-  const [q, setQ] = useState('');
-  const [d, setD] = useState({ title: '', text: '', media: [] });
-  const [err, setErr] = useState('');
   const [lib, setLib] = useState([]);
+  const [view, setView] = useState('all');
+  const [kind, setKind] = useState('all');
+  const [q, setQ] = useState('');
+  const [cq, setCq] = useState('');
   const [sel, setSel] = useState([]);
+  const [busy, setBusy] = useState(false);
   const [showBlur, setShowBlur] = useState(false);
+  const [err, setErr] = useState('');
   useEffect(() => { api('/media').then(setLib).catch(() => {}); }, []);
-  const delLib = async (m) => {
-    await api('/media/' + m.id, 'DELETE');
-    setLib((o) => o.filter((x) => x.id !== m.id));
-    setSel((o) => o.filter((x) => x !== m.id));
-    setD((o) => ({ ...o, media: o.media.filter((x) => x.id !== m.id) }));
-    save({ ...store, scripts: store.scripts.map((s) => ({ ...s, media: (s.media || []).filter((x) => x.id !== m.id) })) });
-  };
-  const set = (scripts) => save({ ...store, scripts });
+  useEffect(() => { setSel([]); }, [view]);
+  const scripts = store.scripts;
+  const cur = scripts.find((x) => x.id === view);
+  const set = (list) => save({ ...store, scripts: list });
+  const edit = (id, p) => set(scripts.map((x) => (x.id === id ? { ...x, ...p } : x)));
+  const metas = (ids) => ids.map((id) => lib.find((m) => m.id === id)).filter(Boolean).map(({ id, name, mime }) => ({ id, name, mime }));
   const upload = async (files) => {
+    setBusy(true);
     const out = [];
     for (const f of files) {
       try {
         const r = await fetch(apiUrl('/api/media'), { method: 'POST', headers: { 'x-token': token, 'x-name': encodeURIComponent(f.name), 'content-type': f.type || 'application/octet-stream' }, body: f });
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Envoi impossible');
-        const m = await r.json(); out.push(m); setLib((o) => [...o, m]); setErr('');
+        out.push(await r.json()); setErr('');
       } catch (x) { setErr(x.message); }
     }
-    return out;
+    setBusy(false);
+    setLib((o) => [...o, ...out]);
+    if (cur && out.length) edit(cur.id, { media: [...(cur.media || []), ...out.map(({ id, name, mime }) => ({ id, name, mime }))] });
   };
-  const toggleSel = (id) => setSel((o) => (o.includes(id) ? o.filter((x) => x !== id) : [...o, id]));
-  const useSelection = () => {
-    const picked = lib.filter((m) => sel.includes(m.id));
-    setD((o) => ({ ...o, media: [...o.media, ...picked.filter((m) => !o.media.find((x) => x.id === m.id))] }));
+  const newScript = (ids = []) => {
+    const title = (prompt('Nom du script') || '').trim();
+    if (!title) return;
+    const id = uid();
+    set([...scripts, { id, title, text: '', media: metas(ids) }]);
+    setView(id); setSel([]);
+  };
+  const addTo = (cid) => {
+    const c = scripts.find((x) => x.id === cid);
+    if (!c) return;
+    const have = new Set((c.media || []).map((m) => m.id));
+    edit(cid, { media: [...(c.media || []), ...metas(sel).filter((m) => !have.has(m.id))] });
     setSel([]);
   };
-  const usedIn = (id) => store.scripts.filter((s) => (s.media || []).some((m) => m.id === id)).length;
-  const add = () => {
-    if (!d.text.trim() && !d.media.length) return;
-    set([...store.scripts, { id: uid(), title: d.title || d.text.slice(0, 24) || 'Média', text: d.text, media: d.media }]);
-    setD({ title: '', text: '', media: [] });
+  const removeSel = () => { edit(cur.id, { media: (cur.media || []).filter((m) => !sel.includes(m.id)) }); setSel([]); };
+  const deleteSel = async () => {
+    if (!confirm('Supprimer ' + sel.length + ' média(s) de la bibliothèque ?')) return;
+    for (const id of sel) await api('/media/' + id, 'DELETE').catch(() => {});
+    setLib((o) => o.filter((m) => !sel.includes(m.id)));
+    set(scripts.map((x) => ({ ...x, media: (x.media || []).filter((m) => !sel.includes(m.id)) })));
+    setSel([]);
   };
-  const edit = (id, p) => set(store.scripts.map((s) => (s.id === id ? { ...s, ...p } : s)));
-  const drop = (s, m) => edit(s.id, { media: (s.media || []).filter((x) => x.id !== m.id) });
+  const usedIn = (id) => scripts.filter((x) => (x.media || []).some((m) => m.id === id)).length;
+  const toggle = (id) => setSel((o) => (o.includes(id) ? o.filter((x) => x !== id) : [...o, id]));
+  const items = (cur ? (cur.media || []).map((m) => lib.find((x) => x.id === m.id) || m) : lib)
+    .filter((m) => (view === 'audio' ? kindOf(m) === 'audio' : kind === 'all' || kindOf(m) === kind))
+    .filter((m) => !q || m.name.toLowerCase().includes(q.toLowerCase()));
   return (
-    <div className="sheet">
-      <h2>Cloud</h2>
-      <p className="mute">La bibliothèque contient tout le contenu de l’admin, qu’il serve ou non dans un script. Sélectionne des médias pour créer un script, ou ajoute-les directement depuis un script.</p>
-      {err && <p className="err">{err}</p>}
-      <div className="card">
-        <div className="card-head">
-          <b>Bibliothèque de médias</b>
-          <label className="check"><input type="checkbox" checked={showBlur} onChange={(e) => setShowBlur(e.target.checked)} /> Voir les aperçus floutés</label>
+    <div className="cloud">
+      <aside className="crail">
+        <button className={'coll' + (view === 'all' ? ' on' : '')} onClick={() => setView('all')}><span>Tous les médias</span><small>{lib.length}</small></button>
+        <button className={'coll' + (view === 'audio' ? ' on' : '')} onClick={() => setView('audio')}><span>Audios</span><small>{lib.filter((m) => kindOf(m) === 'audio').length}</small></button>
+        <div className="sect"><b>Scripts</b><button type="button" className="plus" onClick={() => newScript()}>+</button></div>
+        <input className="sect" placeholder="Rechercher…" value={cq} onChange={(e) => setCq(e.target.value)} />
+        {scripts.filter((x) => x.title.toLowerCase().includes(cq.toLowerCase())).map((x) => (
+          <button key={x.id} className={'coll' + (view === x.id ? ' on' : '')} onClick={() => setView(x.id)}><span>{x.title}</span><small>{(x.media || []).length}</small></button>
+        ))}
+      </aside>
+      <section className="cmain">
+        {cur && (
+          <div className="chead">
+            <input key={'t' + cur.id} defaultValue={cur.title} onBlur={(e) => edit(cur.id, { title: e.target.value })} />
+            <textarea key={'x' + cur.id} defaultValue={cur.text} placeholder="Texte du script, envoyé avec les médias de la collection" onBlur={(e) => edit(cur.id, { text: e.target.value })} />
+            <button type="button" className="ghost" onClick={() => { if (confirm('Supprimer ce script ?')) { set(scripts.filter((x) => x.id !== cur.id)); setView('all'); } }}>Supprimer le script</button>
+          </div>
+        )}
+        <div className="ctool">
+          <label className="imp">{busy ? 'Envoi…' : 'Importer'}<input type="file" multiple accept="image/*,video/*,audio/*" hidden onChange={async (e) => { await upload([...e.target.files]); e.target.value = ''; }} /></label>
+          {view !== 'audio' && (
+            <select value={kind} onChange={(e) => setKind(e.target.value)}>
+              <option value="all">Tous les types</option><option value="photo">Photos</option><option value="video">Vidéos</option><option value="audio">Audios</option>
+            </select>
+          )}
+          <input placeholder="Rechercher par nom" value={q} onChange={(e) => setQ(e.target.value)} />
+          <label className="check"><input type="checkbox" checked={showBlur} onChange={(e) => setShowBlur(e.target.checked)} /> Aperçus floutés</label>
         </div>
-        <div className="mgrid">
-          {lib.map((m) => (
-            <span key={m.id} role="button" tabIndex={0} className={'mi pick' + (sel.includes(m.id) ? ' on' : '')} onClick={() => toggleSel(m.id)} onKeyDown={(e) => e.key === 'Enter' && toggleSel(m.id)}>
+        {err && <p className="err">{err}</p>}
+        <div className="cgrid">
+          {items.map((m) => (
+            <div key={m.id} className={'cell' + (sel.includes(m.id) ? ' on' : '')} onClick={() => toggle(m.id)}>
               <Thumb m={m} token={token} preview={showBlur} />
-              <small>{m.name}</small>
-              {usedIn(m.id) > 0 && <i>{usedIn(m.id)} script(s)</i>}
-              <button type="button" className="mdel" onClick={(e) => { e.stopPropagation(); delLib(m); }}>×</button>
-            </span>
+              {usedIn(m.id) > 0 && <b className="us">{usedIn(m.id)}</b>}
+              <span className="ck">{sel.includes(m.id) ? '✓' : ''}</span>
+              <i className="kd">{kindOf(m)}</i>
+            </div>
           ))}
-          {!lib.length && <p className="mute">Aucun média pour l’instant.</p>}
+          {!items.length && <p className="mute">Aucun média ici.</p>}
         </div>
-        <div className="lib-actions">
-          <label className="file">Ajouter des photos, vidéos ou audios<input type="file" multiple accept="image/*,video/*,audio/*" onChange={async (e) => { await upload([...e.target.files]); e.target.value = ''; }} /></label>
-          <button type="button" className="ghost" disabled={!sel.length} onClick={useSelection}>Utiliser la sélection ({sel.length})</button>
-        </div>
-      </div>
-      <div className="card">
-        <b>Nouveau script</b>
-        <input placeholder="Titre du script" value={d.title} onChange={(e) => setD({ ...d, title: e.target.value })} />
-        <textarea placeholder="Texte du script" value={d.text} onChange={(e) => setD({ ...d, text: e.target.value })} />
-        <div className="medias">{d.media.map((m) => <Media key={m.id} m={m} token={token} onDel={() => setD({ ...d, media: d.media.filter((x) => x.id !== m.id) })} />)}</div>
-        <label className="file">Ajouter du contenu<input type="file" multiple onChange={async (e) => { const up = await upload([...e.target.files]); e.target.value = ''; setD((o) => ({ ...o, media: [...o.media, ...up] })); }} /></label>
-        <button className="go" onClick={add}>Créer le script</button>
-      </div>
-      <input placeholder="Rechercher dans tes scripts" value={q} onChange={(e) => setQ(e.target.value)} />
-      {store.scripts.filter((s) => (s.title + s.text).toLowerCase().includes(q.toLowerCase())).map((s) => (
-        <div className="card" key={s.id}>
-          <input defaultValue={s.title} onBlur={(e) => edit(s.id, { title: e.target.value })} />
-          <textarea defaultValue={s.text} onBlur={(e) => edit(s.id, { text: e.target.value })} />
-          <div className="medias">{(s.media || []).map((m) => <Media key={m.id} m={m} token={token} onDel={() => drop(s, m)} />)}</div>
-          <label className="file">Ajouter du contenu<input type="file" multiple onChange={async (e) => { const up = await upload([...e.target.files]); e.target.value = ''; edit(s.id, { media: [...(s.media || []), ...up] }); }} /></label>
-          <button className="ghost" onClick={() => set(store.scripts.filter((x) => x.id !== s.id))}>Supprimer</button>
-        </div>
-      ))}
+        {sel.length > 0 && (
+          <div className="selbar">
+            <b>{sel.length} sélectionné(s)</b>
+            <button type="button" onClick={() => newScript(sel)}>Créer un script</button>
+            <select value="" onChange={(e) => e.target.value && addTo(e.target.value)}>
+              <option value="">Ajouter à…</option>
+              {scripts.filter((x) => x.id !== view).map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
+            </select>
+            {cur && <button type="button" onClick={removeSel}>Retirer</button>}
+            <button type="button" className="ghost" onClick={deleteSel}>Supprimer</button>
+            <button type="button" onClick={() => setSel([])}>Annuler</button>
+          </div>
+        )}
+      </section>
     </div>
   );
 }
@@ -765,7 +793,7 @@ function MassDM({ api, token, store }) {
   return (
     <div className="sheet">
       <h2>Mass DM</h2>
-      <p className="mute">Un même message pour plusieurs conversations existantes. L’envoi est espacé de quelques secondes et limité à 100 personnes par lot, pour protéger ton compte. Écris {'{nom}'} pour insérer le prénom.</p>
+      <p className="mute">Envoi groupé espacé, 100 conversations maximum par lot. {'{nom}'} insère le prénom.</p>
       <div className="card">
         <select value="" onChange={(e) => { const sc = store.scripts.find((x) => x.id === e.target.value); if (sc) { setText(sc.text); setAttach(sc.media || []); } }}>
           <option value="">Partir d’un script du Cloud…</option>
@@ -843,15 +871,15 @@ function Dash({ api }) {
 }
 
 const METHODS = [
-  ['stars', 'Stars Telegram', 'Le message que tu envoies pour payer en Stars. Les paiements Stars automatiques demandent un bot : on le branchera quand tu en auras un.'],
-  ['giftcard', 'Carte cadeau', 'Le message qui explique comment envoyer le code. Vérifie toujours le code avant de livrer.'],
-  ['iban', 'IBAN', 'Ton message avec titulaire et IBAN. Confirme la réception du virement avant de livrer.'],
+  ['stars', 'Stars Telegram', 'Message envoyé pour un paiement en Stars.'],
+  ['giftcard', 'Carte cadeau', 'Message expliquant comment envoyer la carte cadeau.'],
+  ['iban', 'IBAN', 'Message avec le titulaire et l’IBAN.'],
 ];
 function Pay({ store, save }) {
   return (
     <div className="sheet">
       <h2>Paiements</h2>
-      <p className="mute">Un message par moyen de paiement. Rempli, il devient un bouton « Payer » dans chaque conversation.</p>
+      <p className="mute">Messages de paiement proposés dans les conversations.</p>
       {METHODS.map(([k, label, hint]) => (
         <div className="card" key={k}>
           <b>{label}</b>
@@ -884,7 +912,7 @@ function Team({ api, setStore }) {
   return (
     <div className="sheet">
       <h2>Équipe</h2>
-      <p className="mute">Crée un compte par chatteur et choisis son accès au compte de la modèle : aucun, conversations assignées, ou toutes.</p>
+      <p className="mute">Comptes des chatteurs et accès aux conversations.</p>
       <form className="card" onSubmit={add}>
         <input placeholder="Nom du chatteur" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
         <input type="password" placeholder="Mot de passe (6 caractères minimum)" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
@@ -954,7 +982,7 @@ function Settings({ api, name, admin, logout, prefs, setPrefs }) {
         <label className="chk"><input type="checkbox" checked={prefs.auto} onChange={(e) => setPrefs({ auto: e.target.checked })} />Traduire automatiquement les messages reçus</label>
       </div>
       {admin ? (
-        <div className="card"><b>Mot de passe</b><p className="mute">Le mot de passe admin se change dans le fichier .env du serveur.</p></div>
+        null
       ) : (
         <form className="card" onSubmit={change}>
           <b>Changer mon mot de passe</b>
