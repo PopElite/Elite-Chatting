@@ -17,6 +17,33 @@ const call = (token) => async (path, method = 'GET', body) => {
   if (!r.ok) throw new Error(j.error || 'Erreur ' + r.status);
   return j;
 };
+// Son de notification : un petit « ding » généré par le navigateur (aucun fichier audio à héberger).
+// Les navigateurs exigent un premier geste de l'utilisateur pour autoriser le son : on le débloque au premier clic.
+let actx = null;
+const unlockAudio = () => {
+  try {
+    actx ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume();
+  } catch {}
+};
+const soundOn = () => { try { return localStorage.getItem('sound') !== '0'; } catch { return true; } };
+const ping = (force) => {
+  if (!force && !soundOn()) return;
+  try {
+    unlockAudio();
+    if (!actx) return;
+    const t0 = actx.currentTime;
+    [[880, 0], [1318, 0.14]].forEach(([f, d]) => {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t0 + d);
+      g.gain.exponentialRampToValueAtTime(0.28, t0 + d + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + 0.28);
+      o.connect(g); g.connect(actx.destination);
+      o.start(t0 + d); o.stop(t0 + d + 0.3);
+    });
+  } catch {}
+};
 const hhmm = (d) => new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 
 function Step({ title, hint, label, type = 'text', button, onSubmit, error }) {
@@ -132,8 +159,13 @@ function Shell({ api, token, role, name, logout }) {
   const [toasts, setToasts] = useState([]);
   const [open, setOpen] = useState(null);
   const [perm, setPerm] = useState(typeof Notification === 'undefined' ? 'denied' : Notification.permission);
-  const [prefs, setPrefsS] = useState({ lang: localStorage.getItem('lang') || 'fr', auto: localStorage.getItem('auto') === '1' });
+  const [prefs, setPrefsS] = useState({ lang: localStorage.getItem('lang') || 'fr', auto: localStorage.getItem('auto') === '1', sound: soundOn() });
   useEffect(() => { api('/store').then(setStore); }, []);
+  useEffect(() => {
+    const evs = ['pointerdown', 'keydown', 'touchstart'];
+    evs.forEach((e) => window.addEventListener(e, unlockAudio, { passive: true }));
+    return () => evs.forEach((e) => window.removeEventListener(e, unlockAudio));
+  }, []);
   if (!store) return <div className="gate"><h1>Chargement…</h1></div>;
   const save = (p) => {
     const n = { ...store, ...p };
@@ -150,14 +182,15 @@ function Shell({ api, token, role, name, logout }) {
   };
   const setPrefs = (p) => {
     const n = { ...prefs, ...p };
-    setPrefsS(n); localStorage.setItem('lang', n.lang); localStorage.setItem('auto', n.auto ? '1' : '0');
+    setPrefsS(n); localStorage.setItem('lang', n.lang); localStorage.setItem('auto', n.auto ? '1' : '0'); localStorage.setItem('sound', n.sound ? '1' : '0');
   };
   const saveCreator = (c) => { setStore((o) => ({ ...o, creator: c })); api('/creator', 'PUT', c); };
   const notify = (n) => {
     const id = uid();
+    if (n.sound) ping();
     setToasts((t) => [...t.slice(-3), { ...n, id }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 6000);
-    if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') new Notification(n.name || 'Nouveau message', { body: n.text });
+    if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') new Notification(n.name || 'Nouveau message', { body: n.text, silent: false });
   };
   const goChat = (t) => { setPage('messages'); setOpen({ id: t.chatId, k: uid() }); setToasts((x) => x.filter((y) => y.id !== t.id)); };
   const show = (k) => ({ display: page === k ? 'block' : 'none', height: '100%' });
@@ -607,7 +640,7 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
     const es = new EventSource(apiUrl('/api/events?t=' + token));
     es.onmessage = (e) => {
       const p = JSON.parse(e.data);
-      if (!p.out && (activeRef.current?.id !== p.chatId || document.hidden)) notify(p);
+      if (!p.out) { if (activeRef.current?.id !== p.chatId || document.hidden) notify({ ...p, sound: true }); else ping(); }
       clearTimeout(timer.current);
       timer.current = setTimeout(() => { loadDialogs(); if (activeRef.current) loadMsgs(activeRef.current.id); }, 600);
     };
@@ -615,11 +648,12 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
   }, []);
   useEffect(() => {
     const t = () => api('/reminders').then((rs) => rs.filter((r) => r.at <= Date.now() && !shownRem.current.has(r.id)).forEach((r) => {
-      shownRem.current.add(r.id); notify({ chatId: r.chat, name: 'Rappel', text: r.text });
+      shownRem.current.add(r.id); notify({ chatId: r.chat, name: 'Rappel', text: r.text, sound: true });
     })).catch(() => {});
     t(); const i = setInterval(t, 30000); return () => clearInterval(i);
   }, []);
   useEffect(() => { if (stick.current) box.current?.scrollTo({ top: box.current.scrollHeight }); }, [msgs]);
+  const keepBottom = () => { if (stick.current) box.current?.scrollTo({ top: box.current.scrollHeight }); };
   const onScroll = (e) => { const el = e.target; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; };
   const translateMsg = (m, manual) => {
     if (asked.current.has(m.id)) return;
@@ -663,7 +697,7 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
     setText(st.text || ''); setAttach(st.media || []); stepId.current = st.id; setModal(null);
   };
   const exportChat = () => {
-    const t = msgs.map((m) => `[${new Date(m.date).toLocaleString('fr-FR')}] ${m.out ? 'Moi' : active.name} : ${m.text}`).join('\n');
+    const t = msgs.map((m) => `[${new Date(m.date).toLocaleString('fr-FR')}] ${m.out ? 'Moi' : active.name} : ${m.text || (m.media ? '[' + m.media + ']' : '')}`).join('\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([t], { type: 'text/plain' })); a.download = active.name + '.txt'; a.click();
   };
@@ -727,7 +761,7 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
             ]} />
           </header>
           <div className="msgs" ref={box} onScroll={onScroll}>
-            {msgs.map((m) => <div key={m.id} className={'b ' + (m.out ? 'out' : 'in')}>{m.text}{tr[m.id] && <div className="tr">{tr[m.id]}</div>}<small>{hhmm(m.date)}{!m.out && m.text && m.text !== '[média]' && !tr[m.id] && <button type="button" className="trl" onClick={() => translateMsg(m, true)}>Traduire</button>}</small></div>)}
+            {msgs.map((m) => <div key={m.id} className={'b ' + (m.out ? 'out' : 'in') + (m.media ? ' has-media' : '')}>{m.media && <ChatMedia m={m} chat={active.id} token={token} onLoad={keepBottom} />}{m.text}{tr[m.id] && <div className="tr">{tr[m.id]}</div>}<small>{hhmm(m.date)}{!m.out && m.text && m.text !== '[média]' && !tr[m.id] && <button type="button" className="trl" onClick={() => translateMsg(m, true)}>Traduire</button>}</small></div>)}
           </div>
           {attach.length > 0 && (
             <div className="attach">
@@ -767,6 +801,17 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
       {modal === 'ppv' && <PpvModal key={ppvInit?.step || 'libre'} list={media} token={token} sentIds={sentIds} init={ppvInit} onSend={sendPpv} onClose={() => { setModal(null); setPpvInit(null); }} />}
     </div>
   );
+}
+
+// Média d'un message du chat (photo, vidéo, audio ou fichier). Les vidéos et audios ne se chargent qu'au clic sur lecture.
+function ChatMedia({ m, chat, token, onLoad }) {
+  const [bad, setBad] = useState(false);
+  const u = apiUrl(`/api/tgmedia/${chat}/${m.id}?t=${token}`);
+  if (bad) return <small className="cm-bad">Média indisponible</small>;
+  if (m.media === 'photo') return <a className="cm" href={u} target="_blank" rel="noreferrer"><img src={u} alt="Photo" loading="lazy" onLoad={onLoad} onError={() => setBad(true)} /></a>;
+  if (m.media === 'video') return <video className="cm cm-video" src={u} controls preload="none" playsInline onLoadedMetadata={onLoad} onError={() => setBad(true)} />;
+  if (m.media === 'audio') return <audio className="cm-audio" src={u} controls preload="none" onError={() => setBad(true)} />;
+  return <a className="cm-file" href={u} target="_blank" rel="noreferrer">📎 {m.fname || 'Fichier'}</a>;
 }
 
 function Media({ m, token, onDel }) {
@@ -1091,6 +1136,12 @@ function Settings({ api, name, admin, logout, prefs, setPrefs }) {
       <div className="card">
         <b>Apparence</b>
         <div className="seg">{[['dark', 'Nuit'], ['light', 'Jour']].map(([k, l]) => <button key={k} className={theme === k ? 'on' : ''} onClick={() => pick(k)}>{l}</button>)}</div>
+      </div>
+      <div className="card">
+        <b>Notifications</b>
+        <p className="mute">Seuls les messages privés de tes fans notifient. Les canaux, groupes et bots sont ignorés.</p>
+        <label className="chk"><input type="checkbox" checked={!!prefs.sound} onChange={(e) => { setPrefs({ sound: e.target.checked }); if (e.target.checked) setTimeout(() => ping(true), 50); }} />Jouer un son à chaque nouveau message</label>
+        <button type="button" className="tbtn" style={{ justifySelf: 'start' }} onClick={() => ping(true)}>Tester le son</button>
       </div>
       <div className="card">
         <b>Traduction</b>
