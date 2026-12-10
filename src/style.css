@@ -270,3 +270,59 @@ div.sect{display:flex;justify-content:space-between;align-items:center;padding:0
 
 .us{position:absolute;left:8px;top:8px;background:var(--gold);color:#221a00;border-radius:99px;min-width:20px;height:20px;display:grid;place-items:center;font-size:11px;padding:0 6px}
 .ctool .check{white-space:nowrap}
+
+/* --- v8 : scripts en étapes (sélecteur + éditeur) --- */
+.modal.wide{width:min(1080px,100%)}
+.modal.wide .mbody{padding:0;display:block;overflow:hidden}
+.smod{display:grid;grid-template-columns:240px minmax(0,1fr);height:min(640px,74vh)}
+.srail{display:flex;flex-direction:column;gap:4px;padding:12px;overflow:auto;border-right:1px solid var(--edge)}
+.srail input{border-radius:99px;margin-bottom:6px}
+.srail .coll span{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.sbody{display:flex;flex-direction:column;min-width:0;min-height:0}
+.sbar{display:flex;align-items:center;gap:12px;padding:10px 14px;border-bottom:1px solid var(--edge)}
+.sbar input{border-radius:99px;max-width:340px}
+.sbar .mute{margin-left:auto;white-space:nowrap;font-size:13px}
+.stbl{overflow:auto;flex:1;min-height:0}
+.shead,.srow{display:grid;grid-template-columns:120px minmax(0,1fr) 170px 126px 44px;gap:12px;align-items:center;padding:0 16px}
+.shead{position:sticky;top:0;z-index:1;background:var(--pop);padding-top:10px;padding-bottom:10px;font-size:12px;font-weight:700;color:var(--mute);border-bottom:1px solid var(--edge)}
+.srow{padding-top:12px;padding-bottom:12px;border-bottom:1px solid var(--edge);cursor:pointer}
+.srow:hover{background:rgba(242,194,48,.14)}
+.sn{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.sn small{color:var(--mute);font-weight:500;font-size:11px}
+.sc{display:grid;gap:6px;min-width:0}
+.sc p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.sc p em{color:var(--mute)}
+.sc>span{display:flex;gap:12px;align-items:center}
+.sclip{display:inline-flex;align-items:center;gap:4px;font-style:normal;color:var(--mute);font-size:13px}
+.spr{color:var(--gold);font-weight:700}
+.sm{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+.sm small{color:var(--mute)}
+.sth{width:36px;height:36px;border-radius:8px;overflow:hidden;background:var(--soft);display:grid;place-items:center}
+.sth img,.sth video{width:100%;height:100%;object-fit:cover;pointer-events:none}
+.sth em{font-style:normal;font-size:9px;text-align:center;overflow:hidden}
+.spill{justify-self:start;font-size:11px;font-weight:600;background:var(--soft2);border-radius:99px;padding:3px 10px;white-space:nowrap}
+.spill.on{background:rgba(46,213,115,.2);color:#1fae5d}
+.sgo{border:0;background:none;display:grid;place-items:center;width:36px;height:36px;border-radius:10px;justify-self:center}
+.srow:hover .sgo{background:var(--soft2)}
+.stbl .empty{margin:0}
+
+.steps{display:grid;gap:12px}
+.step{gap:10px}
+.step-top{display:flex;gap:10px;align-items:center}
+.step-top .menu{margin-left:0}
+.step-n{flex:none;width:28px;height:28px;border-radius:99px;background:var(--gold);color:#221a00;display:grid;place-items:center;font-weight:800;font-size:13px}
+.step-name{flex:1;min-width:0}
+.step-price{display:flex;align-items:center;gap:6px;width:120px;flex:none}
+.step-price span{color:var(--mute)}
+.step-foot{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.step-foot .tbtn{display:inline-flex;align-items:center;gap:6px}
+@media(max-width:900px){
+  .smod{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);height:80dvh}
+  .srail{flex-direction:row;overflow-x:auto;overflow-y:hidden;border-right:0;border-bottom:1px solid var(--edge);padding:8px;align-items:center}
+  .srail input{display:none}
+  .srail .coll{flex:0 0 auto;white-space:nowrap;gap:10px}
+  .shead{display:none}
+  .srow{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'n g' 'c c' 'm m' 's s';row-gap:8px}
+  .srow .sn{grid-area:n}.srow .sc{grid-area:c}.srow .sm{grid-area:m}.srow .spill{grid-area:s}.srow .sgo{grid-area:g}
+  .step-top{flex-wrap:wrap}.step-name{flex-basis:140px}
+}
