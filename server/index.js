@@ -123,14 +123,54 @@ async function listDialogs() {
   cache = out; cacheAt = Date.now();
   return out;
 }
+// --- Médias reçus/envoyés dans les conversations Telegram (affichés dans le chat) ---
+const TGCACHE = path.join(DATA_DIR, 'tgcache');
+try { fs.mkdirSync(TGCACHE, { recursive: true }); } catch (e) { console.warn('Cache médias Telegram indisponible :', e.message); }
+const SAFE_MIME = /^(image\/(jpeg|png|gif|webp)|video\/(mp4|webm|quicktime|x-matroska)|audio\/[a-z0-9.+-]+)$/i;
+const mimeOf = (m) => (m.photo ? 'image/jpeg' : String(m.document?.mimeType || (m.voice ? 'audio/ogg' : '')).split(';')[0].trim().toLowerCase());
+function kindOfTg(m) {
+  if (!m.photo && !m.document) return null;
+  const mi = mimeOf(m);
+  if (m.sticker && !SAFE_MIME.test(mi)) return null;
+  if (SAFE_MIME.test(mi)) return mi.startsWith('image/') ? 'photo' : mi.startsWith('video/') ? 'video' : 'audio';
+  return m.document ? 'file' : null;
+}
+const TG_LABEL = { photo: '📷 Photo', video: '🎥 Vidéo', audio: '🎤 Audio', file: '📎 Fichier' };
+const EXT = { jpeg: 'jpg', mpeg: 'mp3', quicktime: 'mov', 'x-matroska': 'mkv' };
+const tgFiles = new Map(), tgInflight = new Map();
+async function fetchTgMedia(ent, id, key) {
+  const [m] = await client.getMessages(ent, { ids: id });
+  if (!m || !(m.photo || m.document)) return null;
+  if (Number(m.document?.size || 0) > 50 * 1024 * 1024) return { tooBig: true };
+  const mime = mimeOf(m) || 'application/octet-stream';
+  const sub = mime.split('/')[1] || 'bin';
+  const file = path.join(TGCACHE, key + '.' + (EXT[sub] || sub.replace(/[^a-z0-9]/gi, '').slice(0, 5) || 'bin'));
+  const buf = await client.downloadMedia(m, {});
+  if (!Buffer.isBuffer(buf) || !buf.length) return null;
+  fs.writeFileSync(file, buf);
+  return { file, mime, name: m.file?.name || '' };
+}
+// Les fichiers du cache sont jetables : on nettoie ce qui a plus de 3 jours.
+setInterval(() => {
+  try {
+    for (const f of fs.readdirSync(TGCACHE)) {
+      const fp = path.join(TGCACHE, f);
+      if (Date.now() - fs.statSync(fp).mtimeMs > 3 * 864e5) { fs.rmSync(fp, { force: true }); }
+    }
+  } catch {}
+}, 3600000).unref();
+
 async function ready() {
   state = 'ready';
   await listDialogs().catch((e) => console.error('Telegram (conversations) :', e.message));
   client.addEventHandler((ev) => {
     const m = ev.message;
+    // Seulement les conversations privées avec une personne : ni canaux, ni groupes, ni bots.
+    const priv = ev.isPrivate ?? (m?.peerId?.className === 'PeerUser');
+    if (!m || !priv || m.sender?.bot) return;
     cacheAt = 0;
     const cid = String(ev.chatId);
-    push({ chatId: cid, name: cache.find((d) => d.id === cid)?.name || '', text: m.message || '[média]', out: m.out });
+    push({ chatId: cid, name: cache.find((d) => d.id === cid)?.name || '', text: m.message || TG_LABEL[kindOfTg(m)] || '[média]', out: m.out });
   }, new NewMessage({}));
 }
 async function login(phone) {
@@ -297,7 +337,31 @@ app.get('/api/messages/:id', h(async (req, res) => {
   if (!ent) return res.status(404).json({ error: 'Conversation introuvable' });
   const ms = await client.getMessages(ent, { limit: 60 });
   client.markAsRead(ent).then(() => { cacheAt = 0; }).catch(() => {});
-  res.json(ms.reverse().map((m) => ({ id: m.id, text: m.message || '[média]', out: m.out, date: m.date * 1000 })));
+  res.json(ms.reverse().map((m) => {
+    const kind = kindOfTg(m);
+    return { id: m.id, text: m.message || (kind ? '' : '[média]'), out: m.out, date: m.date * 1000, media: kind, fname: kind === 'file' ? (m.file?.name || '') : undefined };
+  }));
+}));
+// Média d'un message Telegram (photo, vidéo, audio, fichier), mis en cache sur disque.
+app.get('/api/tgmedia/:chat/:msg', h(async (req, res) => {
+  const { chat } = req.params, id = Number(req.params.msg);
+  if (!visible(req.user, chat)) return res.sendStatus(403);
+  const ent = entities.get(chat);
+  if (!ent || !Number.isInteger(id)) return res.sendStatus(404);
+  const key = (chat + '-' + id).replace(/[^a-zA-Z0-9_-]/g, '');
+  let hit = tgFiles.get(key);
+  if (hit?.file && !fs.existsSync(hit.file)) { tgFiles.delete(key); hit = null; }
+  if (!hit) {
+    if (!tgInflight.has(key)) tgInflight.set(key, fetchTgMedia(ent, id, key).finally(() => tgInflight.delete(key)));
+    hit = await tgInflight.get(key);
+    if (hit?.file) tgFiles.set(key, hit);
+  }
+  if (!hit) return res.sendStatus(404);
+  if (hit.tooBig) return res.status(413).json({ error: 'Fichier trop lourd (50 Mo maximum)' });
+  res.set({ 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400' });
+  if (SAFE_MIME.test(hit.mime)) res.type(hit.mime);
+  else { res.type('application/octet-stream'); res.attachment(hit.name || 'fichier'); }
+  res.sendFile(hit.file);
 }));
 app.post('/api/send', h(async (req, res) => {
   if (!visible(req.user, req.body.id)) return res.status(403).json({ error: 'Conversation non assignée' });
