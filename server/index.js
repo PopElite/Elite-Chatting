@@ -12,6 +12,7 @@ import {
   useSupabase, loadState, saveState, uploadMedia, downloadMedia, removeMedia, signedMediaUrl, listMediaFiles,
 } from './db.js';
 import { makePreview } from './media.js';
+import { payRoutes, cleanPayLink, methodsOf, newCode, payRef, publicBase } from './pay.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -30,7 +31,7 @@ if (APP_PASSWORD.length < 12) {
 }
 try { fs.mkdirSync(MEDIA_DIR, { recursive: true }); } catch (e) { console.warn('Dossier médias local indisponible :', e.message); }
 const SESS = path.join(DATA_DIR, 'session.txt'), STORE = path.join(DATA_DIR, 'store.json');
-const defaultState = () => ({ notes: {}, tags: {}, payments: {}, employees: [], assign: {}, stats: {}, sales: [], media: {}, creator: { name: '', note: '' }, fans: {}, reminders: [], sent: {}, ppv: [], stepLog: {} });
+const defaultState = () => ({ notes: {}, tags: {}, payments: {}, employees: [], assign: {}, stats: {}, sales: [], media: {}, creator: { name: '', note: '' }, fans: {}, reminders: [], sent: {}, ppv: [], stepLog: {}, payLink: {} });
 function normalizeState(raw) {
   const s = { ...defaultState(), ...(raw || {}) };
   s.scripts = (s.scripts || (s.replies || ['Salut ! Comment puis-je t’aider ?']).map((t) => ({ id: crypto.randomUUID().slice(0, 7), title: t.slice(0, 24), text: t }))).map(migrateScript);
@@ -231,14 +232,16 @@ async function previewItem(id) {
   if (!file) return null;
   return { ...(await fileItem(file, 'image/jpeg')), name: 'apercu.jpg' };
 }
-async function sendItems(ent, text, items) {
-  if (!items.length) return client.sendMessage(ent, { message: text });
+async function sendItems(ent, text, items, parseMode) {
+  const mode = parseMode ? { parseMode } : {};
+  if (!items.length) return client.sendMessage(ent, { message: text, ...mode });
   try {
     for (const [i, it] of items.entries()) {
       await client.sendFile(ent, {
         file: it.buffer ?? it.path,
         fileSize: it.buffer?.length,
         caption: i === 0 ? text : '',
+        ...mode,
       });
     }
   } finally {
@@ -250,7 +253,7 @@ async function sendOne(ent, text, media = []) {
   return sendItems(ent, text, items);
 }
 // blur = true : envoie les aperçus floutés ; false : envoie le contenu réel.
-async function sendOffer(ent, text, media, blur) {
+async function sendOffer(ent, text, media, blur, parseMode) {
   const ids = media.filter((m) => store.media[m]);
   const items = [];
   for (const id of ids) {
@@ -262,7 +265,7 @@ async function sendOffer(ent, text, media, blur) {
     }
   }
   if (!items.length) throw new Error('Aucun média n’a pu être préparé');
-  return sendItems(ent, text, items);
+  return sendItems(ent, text, items, parseMode);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bump = (id) => { const st = (store.stats[id] ||= {}); st[day()] = (st[day()] || 0) + 1; };
@@ -461,7 +464,7 @@ app.post('/api/sales', (req, res) => {
   if (!visible(req.user, id)) return res.status(403).json({ error: 'Conversation non assignée' });
   const a = Number(amount);
   if (!(a > 0)) return res.status(400).json({ error: 'Montant invalide' });
-  store.sales.push({ id: crypto.randomUUID().slice(0, 8), day: day(), chat: id, emp: req.user.id, amount: a, method: ['stars', 'giftcard', 'iban'].includes(method) ? method : 'autre', kind: ['abo', 'tip', 'ppv', 'live'].includes(kind) ? kind : 'autre' });
+  store.sales.push({ id: crypto.randomUUID().slice(0, 8), day: day(), chat: id, emp: req.user.id, amount: a, method: ['stars', 'giftcard', 'iban', 'paypal'].includes(method) ? method : 'autre', kind: ['abo', 'tip', 'ppv', 'live'].includes(kind) ? kind : 'autre' });
   saveStore(); res.json({ ok: true });
 });
 
@@ -599,32 +602,50 @@ app.put('/api/reminders/:id', (req, res) => {
 });
 
 app.post('/api/ppv', h(async (req, res) => {
-  const { id, media = [], price, text = '', blur = true, step } = req.body, p = Number(price);
+  const { id, media = [], price, text = '', blur = true, step, link = false } = req.body, p = Math.round(Number(price) * 100) / 100;
   if (!visible(req.user, id)) return res.status(403).json({ error: 'Conversation non assignée' });
   if (!(p > 0) || !media.filter((m) => store.media[m]).length || !text.trim()) return res.status(400).json({ error: 'Média, prix et message requis' });
   const ent = entities.get(id);
   if (!ent) return res.status(404).json({ error: 'Conversation introuvable' });
-  const locked = blur !== false;
-  await sendOffer(ent, text.replace(/\{prix\}/g, p + ' €'), media, locked);
-  store.ppv.push({ id: crypto.randomUUID().slice(0, 8), chat: id, media, price: p, paid: false, emp: req.user.id, day: day(), blur: locked, proof: null });
+  const locked = link || blur !== false; // un lien de paiement implique toujours un aperçu flouté
+  const offer = { id: crypto.randomUUID().slice(0, 8), chat: id, media: media.filter((m) => store.media[m]), price: p, paid: false, emp: req.user.id, day: day(), blur: locked, proof: null };
+  let msg = text.replace(/\{prix\}/g, p + ' €'), parseMode;
+  if (link) {
+    if (!publicBase()) return res.status(400).json({ error: 'Ajoute PUBLIC_URL (adresse du serveur) dans les variables d’environnement' });
+    if (!methodsOf(store.payLink).length) return res.status(400).json({ error: 'Configure au moins un moyen de paiement dans l’onglet Paiements' });
+    offer.code = newCode();
+    const html = (v) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    msg = `${html(msg)}\n\n👉 <a href="${publicBase()}/p/${offer.code}">Paie-moi ici maintenant</a>`;
+    parseMode = 'html';
+  }
+  // L'offre est enregistrée avant l'envoi pour que le lien fonctionne dès sa réception.
+  store.ppv.push(offer);
+  try { await sendOffer(ent, msg, offer.media, locked, parseMode); }
+  catch (e) { store.ppv = store.ppv.filter((x) => x !== offer); throw e; }
   logStep(id, step);
   bump(req.user.id); saveStore(); res.json({ ok: true });
 }));
+const unlocking = new Set();
 app.post('/api/ppv/:pid/paid', h(async (req, res) => {
   const o = store.ppv.find((x) => x.id === req.params.pid);
   if (!o || o.paid || !visible(req.user, o.chat)) return res.status(404).json({ error: 'Offre introuvable' });
   if (o.blur !== false && !o.proof) return res.status(400).json({ error: 'Ajoute la preuve photo du paiement avant de déverrouiller' });
   const ent = entities.get(o.chat);
   if (!ent) return res.status(404).json({ error: 'Conversation introuvable' });
-  // Si l'aperçu était flouté, on envoie maintenant le contenu réel.
-  if (o.blur !== false) {
-    await sendOne(ent, '', o.media);
-    logSent(o.chat, o.media, req.user.id);
-  }
+  // Un double clic ne doit pas envoyer le contenu deux fois.
+  if (unlocking.has(o.id)) return res.status(409).json({ error: 'Validation déjà en cours' });
+  unlocking.add(o.id);
+  try {
+    // Si l'aperçu était flouté, on envoie maintenant le contenu réel.
+    if (o.blur !== false) {
+      await sendOne(ent, '', o.media);
+      logSent(o.chat, o.media, req.user.id);
+    }
+  } finally { unlocking.delete(o.id); }
   o.paid = true;
   o.paidAt = Date.now();
   o.paidBy = req.user.id;
-  const method = ['stars', 'giftcard', 'iban'].includes(req.body.method) ? req.body.method : 'autre';
+  const method = ['stars', 'giftcard', 'iban', 'paypal'].includes(req.body.method) ? req.body.method : 'autre';
   store.sales.push({ id: crypto.randomUUID().slice(0, 8), day: day(), chat: o.chat, emp: req.user.id, amount: o.price, method, kind: 'ppv' });
   bump(req.user.id); saveStore(); res.json({ ok: true });
 }));
@@ -682,12 +703,37 @@ app.delete('/api/ppv/:pid', h(async (req, res) => {
   res.json({ ok: true });
 }));
 
+app.get('/api/paylink', admin, (_, res) => res.json({ ...store.payLink, publicUrl: publicBase() }));
+app.put('/api/paylink', admin, (req, res) => {
+  try { store.payLink = cleanPayLink(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
+  saveStore(); res.json({ ok: true });
+});
+const fanName = (id) => cache.find((d) => d.id === id)?.name || 'Fan';
+app.get('/api/claims', admin, (_, res) => res.json(store.ppv.filter((o) => !o.paid && o.claim?.status === 'pending')
+  .map((o) => ({ id: o.id, chat: o.chat, name: fanName(o.chat), price: o.price, method: o.claim.method, at: o.claim.at, ref: payRef(o) }))));
+app.post('/api/claims/:pid/refuse', admin, (req, res) => {
+  const o = store.ppv.find((x) => x.id === req.params.pid);
+  if (!o || o.paid || o.claim?.status !== 'pending') return res.status(404).json({ error: 'Paiement introuvable' });
+  o.claim.status = 'refused'; saveStore(); res.json({ ok: true });
+});
+
 app.get('/api/events', (req, res) => {
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   res.flushHeaders();
   const l = { res, user: req.user };
   listeners.add(l);
   req.on('close', () => listeners.delete(l));
+});
+
+payRoutes(app, {
+  getStore: () => store,
+  saveProof,
+  save: saveStore,
+  previewBuffer: async (id) => {
+    const file = await ensurePreview(id);
+    return useSupabase ? downloadMedia(file) : fs.readFileSync(path.join(MEDIA, file));
+  },
+  onClaim: (o) => console.log(`Paiement à vérifier : offre ${o.id}`),
 });
 
 app.use(express.static(path.join(ROOT, 'dist')));
