@@ -205,10 +205,10 @@ function Menu({ items, label, up }) {
   );
 }
 
-function Modal({ title, onClose, children }) {
+function Modal({ title, onClose, children, wide }) {
   return (
     <div className="veil" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div className={'modal' + (wide ? ' wide' : '')} onClick={(e) => e.stopPropagation()}>
         <header>{title}<button type="button" className="back" style={{ display: 'inline-block', marginLeft: 'auto' }} onClick={onClose}>Fermer</button></header>
         <div className="mbody">{children}</div>
       </div>
@@ -243,11 +243,11 @@ function MediaGrid({ list, token, sentIds, sel = [], setSel, onOne, preview }) {
   );
 }
 
-function PpvModal({ list, token, sentIds, onSend, onClose }) {
-  const [sel, setSel] = useState([]);
-  const [price, setPrice] = useState('');
+function PpvModal({ list, token, sentIds, onSend, onClose, init }) {
+  const [sel, setSel] = useState(init?.sel || []);
+  const [price, setPrice] = useState(init?.price ? String(init.price) : '');
   const [blur, setBlur] = useState(true);
-  const [text, setText] = useState('Un média rien que pour toi, {prix}. Dis-moi dès que c’est réglé.');
+  const [text, setText] = useState(init?.text || 'Un média rien que pour toi, {prix}. Dis-moi dès que c’est réglé.');
   const ready = sel.length > 0 && Number(price) > 0 && text.trim();
   return (
     <Modal title="Offre PPV" onClose={onClose}>
@@ -256,8 +256,131 @@ function PpvModal({ list, token, sentIds, onSend, onClose }) {
       <label className="check"><input type="checkbox" checked={blur} onChange={(e) => setBlur(e.target.checked)} /> Flouter l’aperçu envoyé au client</label>
       <input type="number" min="0" step="0.01" placeholder="Prix (€)" value={price} onChange={(e) => setPrice(e.target.value)} />
       <textarea value={text} onChange={(e) => setText(e.target.value)} />
-      <button type="button" className="go" disabled={!ready} onClick={() => onSend({ media: sel, price, text, blur })}>Envoyer l’offre</button>
+      <button type="button" className="go" disabled={!ready} onClick={() => onSend({ media: sel, price, text, blur, step: init?.step })}>Envoyer l’offre</button>
     </Modal>
+  );
+}
+
+const svgp = { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true };
+const ClipIco = () => <svg {...svgp} width="13" height="13"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5" /></svg>;
+const SendIco = () => <svg {...svgp} width="17" height="17"><path d="M22 2L11 13" /><path d="M22 2l-7 20-4-9-9-4z" /></svg>;
+const DocIco = () => <svg {...svgp}><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M9 13h6M9 17h6" /></svg>;
+const stepsOf = (sc) => sc.steps || [];
+const newStep = (name, media = []) => ({ id: uid(), name, text: '', media, price: 0 });
+
+// Sélecteur de scripts : dossiers à gauche, étapes (messages) à droite, une ligne = une étape à envoyer.
+function ScriptModal({ scripts, token, done, onUse, onClose }) {
+  const [sel, setSel] = useState('all');
+  const [rq, setRq] = useState('');
+  const [q, setQ] = useState('');
+  const lc = (x) => String(x || '').toLowerCase();
+  const total = scripts.reduce((n, sc) => n + stepsOf(sc).length, 0);
+  const cur = scripts.find((sc) => sc.id === sel);
+  const rows = (cur ? [cur] : scripts)
+    .flatMap((sc) => stepsOf(sc).map((st) => ({ st, sc })))
+    .filter(({ st, sc }) => lc(st.name + ' ' + st.text + ' ' + sc.title).includes(lc(q)));
+  return (
+    <Modal title="Choisir un script" onClose={onClose} wide>
+      <div className="smod">
+        <aside className="srail">
+          <input placeholder="Rechercher" value={rq} onChange={(e) => setRq(e.target.value)} />
+          <button type="button" className={'coll' + (sel === 'all' ? ' on' : '')} onClick={() => setSel('all')}><span><DocIco /> Tous les scripts</span><small>{total}</small></button>
+          {scripts.filter((sc) => lc(sc.title).includes(lc(rq))).map((sc) => (
+            <button type="button" key={sc.id} className={'coll' + (sel === sc.id ? ' on' : '')} onClick={() => setSel(sc.id)}><span>{sc.title}</span><small>{stepsOf(sc).length}</small></button>
+          ))}
+        </aside>
+        <section className="sbody">
+          <div className="sbar">
+            <input placeholder="Rechercher un message" value={q} onChange={(e) => setQ(e.target.value)} />
+            <span className="mute">{rows.length} message{rows.length > 1 ? 's' : ''}</span>
+          </div>
+          <div className="stbl">
+            <div className="shead"><span>Nom du message</span><span>Contenu du message</span><span>Médias</span><span>Statut</span><span /></div>
+            {rows.map(({ st, sc }) => {
+              const n = (st.media || []).length, when = done[st.id];
+              return (
+                <div className="srow" key={sc.id + st.id} onClick={() => onUse(st, sc)}>
+                  <b className="sn">{st.name || '—'}{!cur && <small>{sc.title}</small>}</b>
+                  <div className="sc">
+                    <p>{st.text || <em>(sans texte)</em>}</p>
+                    {(n > 0 || st.price > 0) && <span>{n > 0 && <i className="sclip"><ClipIco />{n}</i>}{st.price > 0 && <b className="spr">{eur(st.price)}</b>}</span>}
+                  </div>
+                  <div className="sm">
+                    {(st.media || []).slice(0, 4).map((m) => <span className="sth" key={m.id}><Thumb m={m} token={token} /></span>)}
+                    {n > 4 && <small>+{n - 4}</small>}
+                  </div>
+                  <span className={'spill' + (when ? ' on' : '')}>{when ? 'Envoyé le ' + new Date(when).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }) : 'Jamais envoyé'}</span>
+                  <button type="button" className="sgo" aria-label={st.price > 0 ? 'Préparer l’offre PPV' : 'Utiliser cette étape'}><SendIco /></button>
+                </div>
+              );
+            })}
+            {!rows.length && <p className="empty">{total ? 'Aucun message ne correspond.' : 'Aucun script pour l’instant. Crée-en un dans le Cloud.'}</p>}
+          </div>
+        </section>
+      </div>
+    </Modal>
+  );
+}
+
+// Édition d'un script : titre + liste d'étapes (nom, texte, prix, médias) que l'on ajoute, réordonne ou supprime.
+function ScriptEditor({ script, lib, token, onChange, onDelete }) {
+  const steps = stepsOf(script);
+  const [pick, setPick] = useState(null);
+  const [tmp, setTmp] = useState([]);
+  const setSteps = (list) => onChange({ steps: list });
+  const upd = (id, p) => setSteps(steps.map((x) => (x.id === id ? { ...x, ...p } : x)));
+  const add = () => setSteps([...steps, newStep(String(steps.length + 1))]);
+  const move = (i, d) => { const l = [...steps], j = i + d; if (j < 0 || j >= l.length) return; [l[i], l[j]] = [l[j], l[i]]; setSteps(l); };
+  const dup = (i) => { const l = [...steps]; l.splice(i + 1, 0, { ...steps[i], id: uid(), name: (steps[i].name || '') + ' (copie)' }); setSteps(l); };
+  const del = (st) => { if (confirm('Supprimer l’étape « ' + (st.name || 'sans nom') + ' » ?')) setSteps(steps.filter((x) => x.id !== st.id)); };
+  const openPick = (st) => { setTmp((st.media || []).map((m) => m.id)); setPick(st.id); };
+  const applyPick = () => {
+    const st = steps.find((x) => x.id === pick);
+    if (st) {
+      const keep = (st.media || []).filter((m) => tmp.includes(m.id));
+      const have = new Set(keep.map((m) => m.id));
+      const extra = tmp.filter((id) => !have.has(id)).map((id) => lib.find((m) => m.id === id)).filter(Boolean).map(({ id, name, mime }) => ({ id, name, mime }));
+      upd(pick, { media: [...keep, ...extra] });
+    }
+    setPick(null);
+  };
+  return (
+    <div className="chead">
+      <input key={'t' + script.id} defaultValue={script.title} placeholder="Nom du script" onBlur={(e) => onChange({ title: e.target.value })} />
+      <p className="mute">Chaque étape est un message prêt à envoyer. Mets un prix pour en faire une offre PPV.</p>
+      <div className="steps">
+        {steps.map((st, i) => (
+          <div className="card step" key={st.id}>
+            <div className="step-top">
+              <span className="step-n">{i + 1}</span>
+              <input className="step-name" defaultValue={st.name} placeholder="Nom de l’étape" onBlur={(e) => upd(st.id, { name: e.target.value })} />
+              <label className="step-price"><input type="number" min="0" step="0.01" placeholder="Prix" defaultValue={st.price || ''} onBlur={(e) => upd(st.id, { price: Number(e.target.value) || 0 })} /><span>€</span></label>
+              <Menu items={[
+                i > 0 && ['Monter', () => move(i, -1)],
+                i < steps.length - 1 && ['Descendre', () => move(i, 1)],
+                ['Dupliquer', () => dup(i)],
+                ['Supprimer', () => del(st)],
+              ]} />
+            </div>
+            <textarea defaultValue={st.text} placeholder="Message envoyé à cette étape ({nom} insère le prénom en Mass DM)" onBlur={(e) => upd(st.id, { text: e.target.value })} />
+            <div className="step-foot">
+              <button type="button" className="tbtn" onClick={() => openPick(st)}><ClipIco /> Médias ({(st.media || []).length})</button>
+              {(st.media || []).length > 0 && (
+                <div className="medias">{st.media.map((m) => <Media key={m.id} m={m} token={token} onDel={() => upd(st.id, { media: st.media.filter((x) => x.id !== m.id) })} />)}</div>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+      <button type="button" className="go" onClick={add}>+ Ajouter une étape</button>
+      <button type="button" className="ghost" onClick={onDelete}>Supprimer le script</button>
+      {pick && (
+        <Modal title="Médias de l’étape" onClose={() => setPick(null)}>
+          <MediaGrid list={lib} token={token} sel={tmp} setSel={setTmp} />
+          <button type="button" className="go" onClick={applyPick}>Valider ({tmp.length})</button>
+        </Modal>
+      )}
+    </div>
   );
 }
 
@@ -448,14 +571,14 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
   const [media, setMedia] = useState([]);
   const [modal, setModal] = useState(null);
   const [msel, setMsel] = useState([]);
-  const [sq, setSq] = useState('');
+  const [ppvInit, setPpvInit] = useState(null);
   const [tab, setTab] = useState('fan');
   const [side, setSide] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
   const [tr, setTr] = useState({});
   const [tf, setTf] = useState('');
   const asked = useRef(new Set());
-  const box = useRef(null), activeRef = useRef(null), timer = useRef(null), stick = useRef(true), shownRem = useRef(new Set());
+  const stepId = useRef(null), box = useRef(null), activeRef = useRef(null), timer = useRef(null), stick = useRef(true), shownRem = useRef(new Set());
 
   const loadDialogs = () => api('/dialogs').then((d) => setDialogs((o) => (JSON.stringify(o) === JSON.stringify(d) ? o : d))).catch(() => {});
   const loadMsgs = (id) => api('/messages/' + id).then((m) => {
@@ -474,7 +597,7 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
   useEffect(() => { const i = setInterval(loadDialogs, 30000); return () => clearInterval(i); }, []);
   useEffect(() => { if (openReq) { const d = dialogs.find((x) => x.id === openReq.id); if (d) setActive(d); } }, [openReq]);
   useEffect(() => {
-    activeRef.current = active; stick.current = true; setMsgs([]); setAttach([]); setFan(null); setSide(false);
+    activeRef.current = active; stepId.current = null; stick.current = true; setMsgs([]); setAttach([]); setFan(null); setSide(false);
     if (active) {
       loadMsgs(active.id).then(loadDialogs); loadFan(active.id);
       if (active.flag) api('/fan', 'PUT', { id: active.id, flag: false });
@@ -515,9 +638,9 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
   const submit = async (e) => {
     e.preventDefault();
     if (!text.trim() && !attach.length) return;
-    const t = text, md = attach.map((m) => m.id);
-    setText(''); setAttach([]); stick.current = true;
-    await api('/send', 'POST', { id: active.id, text: t, media: md }).catch((x) => notify({ name: 'Envoi impossible', text: x.message }));
+    const t = text, md = attach.map((m) => m.id), step = stepId.current;
+    setText(''); setAttach([]); stick.current = true; stepId.current = null;
+    await api('/send', 'POST', { id: active.id, text: t, media: md, step }).catch((x) => notify({ name: 'Envoi impossible', text: x.message }));
     loadMsgs(active.id); reload();
   };
   const assign = async (employeeId) => {
@@ -526,8 +649,19 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
     loadDialogs();
   };
   const sendPpv = (p) => api('/ppv', 'POST', { id: active.id, ...p })
-    .then(() => { setModal(null); loadMsgs(active.id); reload(); })
+    .then(() => { setModal(null); setPpvInit(null); loadMsgs(active.id); reload(); })
     .catch((x) => notify({ name: 'Offre impossible', text: x.message }));
+  // Étape de script : sans prix, le message et ses médias vont dans la zone d'écriture ;
+  // avec un prix, on ouvre l'offre PPV déjà remplie (aperçu flouté, déverrouillage après preuve de paiement).
+  const useStep = (st) => {
+    if (st.price > 0) {
+      loadMedia();
+      setPpvInit({ sel: (st.media || []).map((m) => m.id), price: st.price, text: st.text, step: st.id });
+      setModal('ppv');
+      return;
+    }
+    setText(st.text || ''); setAttach(st.media || []); stepId.current = st.id; setModal(null);
+  };
   const exportChat = () => {
     const t = msgs.map((m) => `[${new Date(m.date).toLocaleString('fr-FR')}] ${m.out ? 'Moi' : active.name} : ${m.text}`).join('\n');
     const a = document.createElement('a');
@@ -602,8 +736,8 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
           )}
           <div className="tbar">
             <button type="button" onClick={() => { loadMedia(); setMsel([]); setModal('media'); }}>Média</button>
-            <button type="button" onClick={() => { setSq(''); setModal('script'); }}>Script</button>
-            <button type="button" onClick={() => { loadMedia(); setModal('ppv'); }}>PPV</button>
+            <button type="button" onClick={() => setModal('script')}>Script</button>
+            <button type="button" onClick={() => { loadMedia(); setPpvInit(null); setModal('ppv'); }}>PPV</button>
             <Emoji onPick={(e) => setText((t) => t + e)} />
             <Menu label="Traduire" up items={LANGS.map(([c, l]) => [l, () => trDraft(c)])} />
           </div>
@@ -629,17 +763,8 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
           <button type="button" className="go" onClick={() => { setAttach((a) => [...a, ...media.filter((m) => msel.includes(m.id) && !a.find((x) => x.id === m.id))]); setModal(null); }}>Joindre ({msel.length})</button>
         </Modal>
       )}
-      {modal === 'script' && (
-        <Modal title="Scripts" onClose={() => setModal(null)}>
-          <input placeholder="Rechercher un script" value={sq} onChange={(e) => setSq(e.target.value)} />
-          {store.scripts.filter((x) => (x.title + x.text).toLowerCase().includes(sq.toLowerCase())).map((x) => (
-            <button type="button" key={x.id} className="sp-item" onClick={() => { setText(x.text); setAttach(x.media || []); setModal(null); }}>
-              <b>{x.title}{x.media?.length > 0 && <small> +{x.media.length} média(s)</small>}</b><span>{x.text}</span>
-            </button>
-          ))}
-        </Modal>
-      )}
-      {modal === 'ppv' && <PpvModal list={media} token={token} sentIds={sentIds} onSend={sendPpv} onClose={() => setModal(null)} />}
+      {modal === 'script' && <ScriptModal scripts={store.scripts} token={token} done={fan?.steps || {}} onUse={useStep} onClose={() => setModal(null)} />}
+      {modal === 'ppv' && <PpvModal key={ppvInit?.step || 'libre'} list={media} token={token} sentIds={sentIds} init={ppvInit} onSend={sendPpv} onClose={() => { setModal(null); setPpvInit(null); }} />}
     </div>
   );
 }
@@ -682,33 +807,30 @@ function Cloud({ api, token, store, save }) {
     }
     setBusy(false);
     setLib((o) => [...o, ...out]);
-    if (cur && out.length) edit(cur.id, { media: [...(cur.media || []), ...out.map(({ id, name, mime }) => ({ id, name, mime }))] });
   };
   const newScript = (ids = []) => {
     const title = (prompt('Nom du script') || '').trim();
     if (!title) return;
     const id = uid();
-    set([...scripts, { id, title, text: '', media: metas(ids) }]);
+    set([...scripts, { id, title, steps: [newStep('1', metas(ids))] }]);
     setView(id); setSel([]);
   };
   const addTo = (cid) => {
     const c = scripts.find((x) => x.id === cid);
     if (!c) return;
-    const have = new Set((c.media || []).map((m) => m.id));
-    edit(cid, { media: [...(c.media || []), ...metas(sel).filter((m) => !have.has(m.id))] });
+    edit(cid, { steps: [...stepsOf(c), newStep(String(stepsOf(c).length + 1), metas(sel))] });
     setSel([]);
   };
-  const removeSel = () => { edit(cur.id, { media: (cur.media || []).filter((m) => !sel.includes(m.id)) }); setSel([]); };
   const deleteSel = async () => {
     if (!confirm('Supprimer ' + sel.length + ' média(s) de la bibliothèque ?')) return;
     for (const id of sel) await api('/media/' + id, 'DELETE').catch(() => {});
     setLib((o) => o.filter((m) => !sel.includes(m.id)));
-    set(scripts.map((x) => ({ ...x, media: (x.media || []).filter((m) => !sel.includes(m.id)) })));
+    set(scripts.map((x) => ({ ...x, steps: stepsOf(x).map((st) => ({ ...st, media: (st.media || []).filter((m) => !sel.includes(m.id)) })) })));
     setSel([]);
   };
-  const usedIn = (id) => scripts.filter((x) => (x.media || []).some((m) => m.id === id)).length;
+  const usedIn = (id) => scripts.filter((x) => stepsOf(x).some((st) => (st.media || []).some((m) => m.id === id))).length;
   const toggle = (id) => setSel((o) => (o.includes(id) ? o.filter((x) => x !== id) : [...o, id]));
-  const items = (cur ? (cur.media || []).map((m) => lib.find((x) => x.id === m.id) || m) : lib)
+  const items = lib
     .filter((m) => (view === 'audio' ? kindOf(m) === 'audio' : kind === 'all' || kindOf(m) === kind))
     .filter((m) => !q || m.name.toLowerCase().includes(q.toLowerCase()));
   return (
@@ -719,52 +841,49 @@ function Cloud({ api, token, store, save }) {
         <div className="sect"><b>Scripts</b><button type="button" className="plus" onClick={() => newScript()}>+</button></div>
         <input className="sect" placeholder="Rechercher…" value={cq} onChange={(e) => setCq(e.target.value)} />
         {scripts.filter((x) => x.title.toLowerCase().includes(cq.toLowerCase())).map((x) => (
-          <button key={x.id} className={'coll' + (view === x.id ? ' on' : '')} onClick={() => setView(x.id)}><span>{x.title}</span><small>{(x.media || []).length}</small></button>
+          <button key={x.id} className={'coll' + (view === x.id ? ' on' : '')} onClick={() => setView(x.id)}><span>{x.title}</span><small>{stepsOf(x).length}</small></button>
         ))}
       </aside>
       <section className="cmain">
-        {cur && (
-          <div className="chead">
-            <input key={'t' + cur.id} defaultValue={cur.title} onBlur={(e) => edit(cur.id, { title: e.target.value })} />
-            <textarea key={'x' + cur.id} defaultValue={cur.text} placeholder="Texte du script, envoyé avec les médias de la collection" onBlur={(e) => edit(cur.id, { text: e.target.value })} />
-            <button type="button" className="ghost" onClick={() => { if (confirm('Supprimer ce script ?')) { set(scripts.filter((x) => x.id !== cur.id)); setView('all'); } }}>Supprimer le script</button>
+        {cur ? (
+          <ScriptEditor key={cur.id} script={cur} lib={lib} token={token} onChange={(p) => edit(cur.id, p)}
+            onDelete={() => { if (confirm('Supprimer ce script et toutes ses étapes ?')) { set(scripts.filter((x) => x.id !== cur.id)); setView('all'); } }} />
+        ) : (<>
+          <div className="ctool">
+            <label className="imp">{busy ? 'Envoi…' : 'Importer'}<input type="file" multiple accept="image/*,video/*,audio/*" hidden onChange={async (e) => { await upload([...e.target.files]); e.target.value = ''; }} /></label>
+            {view !== 'audio' && (
+              <select value={kind} onChange={(e) => setKind(e.target.value)}>
+                <option value="all">Tous les types</option><option value="photo">Photos</option><option value="video">Vidéos</option><option value="audio">Audios</option>
+              </select>
+            )}
+            <input placeholder="Rechercher par nom" value={q} onChange={(e) => setQ(e.target.value)} />
+            <label className="check"><input type="checkbox" checked={showBlur} onChange={(e) => setShowBlur(e.target.checked)} /> Aperçus floutés</label>
           </div>
-        )}
-        <div className="ctool">
-          <label className="imp">{busy ? 'Envoi…' : 'Importer'}<input type="file" multiple accept="image/*,video/*,audio/*" hidden onChange={async (e) => { await upload([...e.target.files]); e.target.value = ''; }} /></label>
-          {view !== 'audio' && (
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="all">Tous les types</option><option value="photo">Photos</option><option value="video">Vidéos</option><option value="audio">Audios</option>
-            </select>
-          )}
-          <input placeholder="Rechercher par nom" value={q} onChange={(e) => setQ(e.target.value)} />
-          <label className="check"><input type="checkbox" checked={showBlur} onChange={(e) => setShowBlur(e.target.checked)} /> Aperçus floutés</label>
-        </div>
-        {err && <p className="err">{err}</p>}
-        <div className="cgrid">
-          {items.map((m) => (
-            <div key={m.id} className={'cell' + (sel.includes(m.id) ? ' on' : '')} onClick={() => toggle(m.id)}>
-              <Thumb m={m} token={token} preview={showBlur} />
-              {usedIn(m.id) > 0 && <b className="us">{usedIn(m.id)}</b>}
-              <span className="ck">{sel.includes(m.id) ? '✓' : ''}</span>
-              <i className="kd">{kindOf(m)}</i>
+          {err && <p className="err">{err}</p>}
+          <div className="cgrid">
+            {items.map((m) => (
+              <div key={m.id} className={'cell' + (sel.includes(m.id) ? ' on' : '')} onClick={() => toggle(m.id)}>
+                <Thumb m={m} token={token} preview={showBlur} />
+                {usedIn(m.id) > 0 && <b className="us">{usedIn(m.id)}</b>}
+                <span className="ck">{sel.includes(m.id) ? '✓' : ''}</span>
+                <i className="kd">{kindOf(m)}</i>
+              </div>
+            ))}
+            {!items.length && <p className="mute">Aucun média ici.</p>}
+          </div>
+          {sel.length > 0 && (
+            <div className="selbar">
+              <b>{sel.length} sélectionné(s)</b>
+              <button type="button" onClick={() => newScript(sel)}>Créer un script</button>
+              <select value="" onChange={(e) => e.target.value && addTo(e.target.value)}>
+                <option value="">Nouvelle étape dans…</option>
+                {scripts.map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
+              </select>
+              <button type="button" className="ghost" onClick={deleteSel}>Supprimer</button>
+              <button type="button" onClick={() => setSel([])}>Annuler</button>
             </div>
-          ))}
-          {!items.length && <p className="mute">Aucun média ici.</p>}
-        </div>
-        {sel.length > 0 && (
-          <div className="selbar">
-            <b>{sel.length} sélectionné(s)</b>
-            <button type="button" onClick={() => newScript(sel)}>Créer un script</button>
-            <select value="" onChange={(e) => e.target.value && addTo(e.target.value)}>
-              <option value="">Ajouter à…</option>
-              {scripts.filter((x) => x.id !== view).map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
-            </select>
-            {cur && <button type="button" onClick={removeSel}>Retirer</button>}
-            <button type="button" className="ghost" onClick={deleteSel}>Supprimer</button>
-            <button type="button" onClick={() => setSel([])}>Annuler</button>
-          </div>
-        )}
+          )}
+        </>)}
       </section>
     </div>
   );
@@ -795,9 +914,9 @@ function MassDM({ api, token, store }) {
       <h2>Mass DM</h2>
       <p className="mute">Envoi groupé espacé, 100 conversations maximum par lot. {'{nom}'} insère le prénom.</p>
       <div className="card">
-        <select value="" onChange={(e) => { const sc = store.scripts.find((x) => x.id === e.target.value); if (sc) { setText(sc.text); setAttach(sc.media || []); } }}>
-          <option value="">Partir d’un script du Cloud…</option>
-          {store.scripts.map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
+        <select value="" onChange={(e) => { const [a, b] = e.target.value.split(':'); const st = stepsOf(store.scripts.find((x) => x.id === a) || {}).find((x) => x.id === b); if (st) { setText(st.text); setAttach(st.media || []); } }}>
+          <option value="">Partir d’une étape de script…</option>
+          {store.scripts.map((x) => <optgroup key={x.id} label={x.title}>{stepsOf(x).map((st) => <option key={st.id} value={x.id + ':' + st.id}>{st.name || 'Sans nom'}</option>)}</optgroup>)}
         </select>
         <textarea placeholder="Ton message" value={text} onChange={(e) => setText(e.target.value)} />
         {attach.length > 0 && <div className="medias">{attach.map((m) => <Media key={m.id} m={m} token={token} onDel={() => setAttach(attach.filter((x) => x.id !== m.id))} />)}</div>}
