@@ -12,6 +12,7 @@ import {
   useSupabase, loadState, saveState, uploadMedia, downloadMedia, removeMedia, signedMediaUrl, listMediaFiles,
 } from './db.js';
 import { makePreview } from './media.js';
+import { startStars, starsMediaError, MAX_STARS } from './stars.js';
 import { payRoutes, cleanPayLink, methodsOf, newCode, payRef, publicBase } from './pay.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -97,6 +98,8 @@ const fileSession = () => { try { return fs.existsSync(SESS) ? fs.readFileSync(S
 let client = makeClient(process.env.TG_SESSION || fileSession());
 let state = 'idle', waiter = null, lastError = '';
 const entities = new Map();
+let stars = null; // robot des Stars, démarré si BOT_TOKEN est défini
+const STAR_EUR = Number(process.env.STAR_EUR) || 0.013; // valeur d'un Star en euros, pour les statistiques de ventes
 const listeners = new Set();
 const push = (d) => listeners.forEach((l) => visible(l.user, d.chatId) && l.res.write(`data: ${JSON.stringify(d)}\n\n`));
 const ask = (s) => new Promise((res) => { state = s; waiter = res; });
@@ -602,15 +605,28 @@ app.put('/api/reminders/:id', (req, res) => {
 });
 
 app.post('/api/ppv', h(async (req, res) => {
-  const { id, media = [], price, text = '', blur = true, step, link = false } = req.body, p = Math.round(Number(price) * 100) / 100;
+  const { id, media = [], price, text = '', blur = true, step, link = false } = req.body;
+  const st = Math.floor(Number(req.body.stars)) || 0;
+  const p = st > 0 ? Math.max(0.01, Math.round(st * STAR_EUR * 100) / 100) : Math.round(Number(price) * 100) / 100;
+  if (st > 0) {
+    if (!stars) return res.status(400).json({ error: 'Les Stars ne sont pas activées sur ce serveur (BOT_TOKEN manquant)' });
+    if (st > MAX_STARS) return res.status(400).json({ error: `Maximum ${MAX_STARS} Stars` });
+    const err = starsMediaError(media.map((m) => store.media[m]).filter(Boolean));
+    if (err) return res.status(400).json({ error: err });
+  }
   if (!visible(req.user, id)) return res.status(403).json({ error: 'Conversation non assignée' });
   if (!(p > 0) || !media.filter((m) => store.media[m]).length || !text.trim()) return res.status(400).json({ error: 'Média, prix et message requis' });
   const ent = entities.get(id);
   if (!ent) return res.status(404).json({ error: 'Conversation introuvable' });
-  const locked = link || blur !== false; // un lien de paiement implique toujours un aperçu flouté
+  const locked = link || st > 0 || blur !== false; // un lien de paiement implique toujours un aperçu flouté
   const offer = { id: crypto.randomUUID().slice(0, 8), chat: id, media: media.filter((m) => store.media[m]), price: p, paid: false, emp: req.user.id, day: day(), blur: locked, proof: null };
-  let msg = text.replace(/\{prix\}/g, p + ' €'), parseMode;
-  if (link) {
+  let msg = text.replace(/\{prix\}/g, st > 0 ? st + ' ⭐' : p + ' €'), parseMode;
+  if (st > 0) {
+    offer.code = newCode(); offer.stars = st;
+    const html = (v) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    msg = `${html(msg)}\n\n👉 <a href="https://t.me/${stars.username}?start=${offer.code}">Débloquer ici</a>`;
+    parseMode = 'html';
+  } else if (link) {
     if (!publicBase()) return res.status(400).json({ error: 'Ajoute PUBLIC_URL (adresse du serveur) dans les variables d’environnement' });
     if (!methodsOf(store.payLink).length) return res.status(400).json({ error: 'Configure au moins un moyen de paiement dans l’onglet Paiements' });
     offer.code = newCode();
@@ -703,6 +719,7 @@ app.delete('/api/ppv/:pid', h(async (req, res) => {
   res.json({ ok: true });
 }));
 
+app.get('/api/stars', (_, res) => res.json({ enabled: !!stars }));
 app.get('/api/paylink', admin, (_, res) => res.json({ ...store.payLink, publicUrl: publicBase() }));
 app.put('/api/paylink', admin, (req, res) => {
   try { store.payLink = cleanPayLink(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
@@ -827,6 +844,31 @@ async function boot() {
   if (useSupabase) {
     saveStore(); // crée/rafraîchit app_state et les tables miroir
     await migrateLocalMedia();
+  }
+
+  if (process.env.BOT_TOKEN) {
+    startStars({
+      token: process.env.BOT_TOKEN,
+      getStore: () => store,
+      caption: process.env.STARS_CAPTION || 'Voilà ce que je t’ai préparé 💛',
+      thanks: process.env.STARS_THANKS || 'Merci 💛 Profite bien !',
+      readMedia: async (mid) => {
+        const m = store.media[mid];
+        if (!m) return null;
+        return { buffer: useSupabase ? await downloadMedia(m.file) : fs.readFileSync(path.join(MEDIA, m.file)), mime: m.mime || '' };
+      },
+      onPaid: (o) => {
+        o.paid = true; o.paidAt = Date.now(); o.paidBy = o.emp;
+        store.sales.push({ id: crypto.randomUUID().slice(0, 8), day: day(), chat: o.chat, emp: o.emp, amount: o.price, method: 'stars', kind: 'ppv' });
+        saveStore();
+        push({ chatId: o.chat, name: cache.find((d) => d.id === o.chat)?.name || 'Fan', text: `⭐ ${o.stars} Stars reçues, contenu débloqué`, out: false });
+      },
+      onError: (o, e) => {
+        console.error('Stars, envoi du média :', e.message);
+        push({ chatId: o.chat, name: 'Stars', text: 'Envoi impossible : ' + e.message, out: false });
+      },
+    }).then((s) => { stars = s; console.log(`Stars : prêt (lien t.me/${s.username})`); })
+      .catch((e) => console.error('Stars : démarrage impossible, vérifie BOT_TOKEN :', e.message));
   }
 
   await connectTelegram();

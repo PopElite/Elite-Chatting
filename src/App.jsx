@@ -157,6 +157,16 @@ function Shell({ api, token, role, name, logout }) {
   const [page, setPage] = useState(admin ? 'dash' : 'messages');
   const [store, setStore] = useState(null);
   const [toasts, setToasts] = useState([]);
+  const [claims, setClaims] = useState([]);
+  const seenClaims = useRef(new Set());
+  const loadClaims = () => api('/claims').then((list) => {
+    setClaims(list);
+    list.filter((c) => !seenClaims.current.has(c.id + c.at)).forEach((c) => {
+      seenClaims.current.add(c.id + c.at);
+      notify({ page: 'pay', name: 'Paiement à vérifier', text: `${c.name} : ${eur(c.price)} (${METH[c.method]})`, sound: true });
+    });
+  }).catch(() => {});
+  useEffect(() => { if (!admin) return; loadClaims(); const i = setInterval(loadClaims, 15000); return () => clearInterval(i); }, []);
   const [open, setOpen] = useState(null);
   const [perm, setPerm] = useState(typeof Notification === 'undefined' ? 'denied' : Notification.permission);
   const [prefs, setPrefsS] = useState({ lang: localStorage.getItem('lang') || 'fr', auto: localStorage.getItem('auto') === '1', sound: soundOn() });
@@ -192,7 +202,7 @@ function Shell({ api, token, role, name, logout }) {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 6000);
     if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') new Notification(n.name || 'Nouveau message', { body: n.text, silent: false });
   };
-  const goChat = (t) => { setPage('messages'); setOpen({ id: t.chatId, k: uid() }); setToasts((x) => x.filter((y) => y.id !== t.id)); };
+  const goChat = (t) => { if (t.page) setPage(t.page); else { setPage('messages'); setOpen({ id: t.chatId, k: uid() }); } setToasts((x) => x.filter((y) => y.id !== t.id)); };
   const show = (k) => ({ display: page === k ? 'block' : 'none', height: '100%' });
   const pages = admin
     ? [['dash', 'Performances'], ['messages', 'Messages'], ['cloud', 'Cloud'], ['mass', 'Mass DM'], ['pay', 'Paiements'], ['team', 'Équipe'], ['settings', 'Paramètres']]
@@ -201,7 +211,7 @@ function Shell({ api, token, role, name, logout }) {
     <div className="shell">
       <nav>
         <div className="brand"><Logo size={30} />Elite Chatting</div>
-        {pages.map(([k, l]) => <button key={k} className={page === k ? 'on' : ''} onClick={() => setPage(k)}>{l}</button>)}
+        {pages.map(([k, l]) => <button key={k} className={page === k ? 'on' : ''} onClick={() => setPage(k)}>{l}{k === 'pay' && claims.length > 0 && <i className="badge">{claims.length}</i>}</button>)}
         {perm === 'default' && <button className="perm" onClick={() => Notification.requestPermission().then(setPerm)}>Activer les notifications</button>}
         <button className="out" onClick={logout}>Déconnexion</button>
       </nav>
@@ -212,7 +222,7 @@ function Shell({ api, token, role, name, logout }) {
         {admin && <>
           <div style={show('cloud')}><Cloud api={api} token={token} store={store} save={save} /></div>
           {page === 'mass' && <div style={{ height: '100%' }}><MassDM api={api} token={token} store={store} /></div>}
-          <div style={show('pay')}><Pay store={store} save={save} /></div>
+          <div style={show('pay')}><Pay store={store} save={save} api={api} token={token} claims={claims} reload={loadClaims} notify={notify} /></div>
           {page === 'team' && <div style={{ height: '100%' }}><Team api={api} setStore={setStore} /></div>}
         </>}
       </div>
@@ -225,7 +235,7 @@ function Shell({ api, token, role, name, logout }) {
 
 const kindOf = (m) => (m.mime?.startsWith('image/') ? 'photo' : m.mime?.startsWith('video/') ? 'video' : m.mime?.startsWith('audio/') ? 'audio' : 'fichier');
 const KINDS = { abo: 'Abonnement', tip: 'Tips', ppv: 'PPV', live: 'Live', autre: 'Autre' };
-const PAY = [['stars', 'Stars'], ['giftcard', 'Carte cadeau'], ['iban', 'IBAN'], ['autre', 'Autre']];
+const PAY = [['paypal', 'PayPal'], ['stars', 'Stars'], ['giftcard', 'Carte cadeau'], ['iban', 'IBAN'], ['autre', 'Autre']];
 
 function Menu({ items, label, up }) {
   const [o, setO] = useState(false);
@@ -276,20 +286,27 @@ function MediaGrid({ list, token, sentIds, sel = [], setSel, onOne, preview }) {
   );
 }
 
-function PpvModal({ list, token, sentIds, onSend, onClose, init }) {
+function PpvModal({ list, token, sentIds, onSend, onClose, init, starsOn }) {
   const [sel, setSel] = useState(init?.sel || []);
   const [price, setPrice] = useState(init?.price ? String(init.price) : '');
   const [blur, setBlur] = useState(true);
+  const [link, setLink] = useState(false);
+  const [stars, setStars] = useState(false);
+  const [nb, setNb] = useState('');
   const [text, setText] = useState(init?.text || 'Un média rien que pour toi, {prix}. Dis-moi dès que c’est réglé.');
-  const ready = sel.length > 0 && Number(price) > 0 && text.trim();
+  const ready = sel.length > 0 && (stars ? Number(nb) >= 1 : Number(price) > 0) && text.trim();
   return (
     <Modal title="Offre PPV" onClose={onClose}>
       <p className="mute">L’aperçu part tout de suite. Le contenu réel est déverrouillé quand tu valides le paiement dans la fiche du fan (preuve photo requise).</p>
       <MediaGrid list={list} token={token} sentIds={sentIds} sel={sel} setSel={setSel} preview={blur} />
-      <label className="check"><input type="checkbox" checked={blur} onChange={(e) => setBlur(e.target.checked)} /> Flouter l’aperçu envoyé au client</label>
-      <input type="number" min="0" step="0.01" placeholder="Prix (€)" value={price} onChange={(e) => setPrice(e.target.value)} />
+      {starsOn && <label className="check"><input type="checkbox" checked={stars} onChange={(e) => { setStars(e.target.checked); if (e.target.checked) { setLink(false); setBlur(true); } }} /> Payer en Stars Telegram (déblocage automatique, sans capture)</label>}
+      <label className="check"><input type="checkbox" checked={link} disabled={stars} onChange={(e) => { setLink(e.target.checked); if (e.target.checked) setBlur(true); }} /> Ajouter le lien « Paie-moi ici maintenant »</label>
+      <label className="check"><input type="checkbox" checked={blur} disabled={link || stars} onChange={(e) => setBlur(e.target.checked)} /> Flouter l’aperçu envoyé au client</label>
+      {stars
+        ? <input type="number" min="1" step="1" placeholder="Prix en Stars (ex. 500)" value={nb} onChange={(e) => setNb(e.target.value)} />
+        : <input type="number" min="0" step="0.01" placeholder="Prix (€)" value={price} onChange={(e) => setPrice(e.target.value)} />}
       <textarea value={text} onChange={(e) => setText(e.target.value)} />
-      <button type="button" className="go" disabled={!ready} onClick={() => onSend({ media: sel, price, text, blur, step: init?.step })}>Envoyer l’offre</button>
+      <button type="button" className="go" disabled={!ready} onClick={() => onSend({ media: sel, price, text, blur, link, stars: stars ? Number(nb) : undefined, step: init?.step })}>Envoyer l’offre</button>
     </Modal>
   );
 }
@@ -455,7 +472,7 @@ function FanTab({ active, fan, store, admin, api, token, mediaById, patchFan, sa
   };
   const unlock = (o) => async () => {
     try {
-      await api('/ppv/' + o.id + '/paid', 'POST', { method: pm[o.id] || 'autre' });
+      await api('/ppv/' + o.id + '/paid', 'POST', { method: pm[o.id] || o.claim?.method || 'autre' });
       notify({ chatId: active.id, name: 'Média déverrouillé', text: eur(o.price) });
       reload();
     } catch (x) {
@@ -537,11 +554,19 @@ function FanTab({ active, fan, store, admin, api, token, mediaById, patchFan, sa
       {fan?.ppv?.length > 0 && (
         <section>
           <h4>PPV en attente</h4>
-          {fan.ppv.map((o) => (
+          {fan.ppv.map((o) => o.stars ? (
+            <div className="rem ppv" key={o.id}>
+              <div className="ppv-head"><span>{o.stars} ⭐<small>{o.media.length} média(s) · en attente de l’achat</small></span></div>
+              <small className="mute">Le client paie dans Telegram, le contenu se débloque tout seul.</small>
+              <div className="ppv-actions">
+                <button type="button" className="ghost" onClick={async () => { await api('/ppv/' + o.id, 'DELETE'); reload(); }}>Annuler</button>
+              </div>
+            </div>
+          ) : (
             <div className="rem ppv" key={o.id}>
               <div className="ppv-head">
                 <span>{eur(o.price)}<small>{o.media.length} média(s) · {o.blur === false ? 'envoyé en clair' : 'aperçu flouté'}</small></span>
-                <select value={pm[o.id] || 'autre'} onChange={(e) => setPm({ ...pm, [o.id]: e.target.value })}>{PAY.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+                <select value={pm[o.id] || o.claim?.method || 'autre'} onChange={(e) => setPm({ ...pm, [o.id]: e.target.value })}>{PAY.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
               </div>
               <div className="ppv-proof">
                 {o.proof
@@ -605,6 +630,8 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
   const [modal, setModal] = useState(null);
   const [msel, setMsel] = useState([]);
   const [ppvInit, setPpvInit] = useState(null);
+  const [starsOn, setStarsOn] = useState(false);
+  useEffect(() => { api('/stars').then((r) => setStarsOn(!!r.enabled)).catch(() => {}); }, []);
   const [tab, setTab] = useState('fan');
   const [side, setSide] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
@@ -642,7 +669,7 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
       const p = JSON.parse(e.data);
       if (!p.out) { if (activeRef.current?.id !== p.chatId || document.hidden) notify({ ...p, sound: true }); else ping(); }
       clearTimeout(timer.current);
-      timer.current = setTimeout(() => { loadDialogs(); if (activeRef.current) loadMsgs(activeRef.current.id); }, 600);
+      timer.current = setTimeout(() => { loadDialogs(); if (activeRef.current) { loadMsgs(activeRef.current.id); loadFan(activeRef.current.id); } }, 600);
     };
     return () => { es.close(); clearTimeout(timer.current); };
   }, []);
@@ -798,7 +825,7 @@ function Inbox({ api, token, store, saveNote, saveCreator, admin, notify, openRe
         </Modal>
       )}
       {modal === 'script' && <ScriptModal scripts={store.scripts} token={token} done={fan?.steps || {}} onUse={useStep} onClose={() => setModal(null)} />}
-      {modal === 'ppv' && <PpvModal key={ppvInit?.step || 'libre'} list={media} token={token} sentIds={sentIds} init={ppvInit} onSend={sendPpv} onClose={() => { setModal(null); setPpvInit(null); }} />}
+      {modal === 'ppv' && <PpvModal key={ppvInit?.step || 'libre'} starsOn={starsOn} list={media} token={token} sentIds={sentIds} init={ppvInit} onSend={sendPpv} onClose={() => { setModal(null); setPpvInit(null); }} />}
     </div>
   );
 }
@@ -994,7 +1021,7 @@ function MassDM({ api, token, store }) {
 }
 
 const eur = (n) => new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format(n || 0);
-const METH = { stars: 'Stars', giftcard: 'Carte cadeau', iban: 'IBAN', autre: 'Autre' };
+const METH = { paypal: 'PayPal', stars: 'Stars', giftcard: 'Carte cadeau', iban: 'IBAN', autre: 'Autre' };
 function Dash({ api }) {
   const [d, setD] = useState(null);
   useEffect(() => { const l = () => api('/dashboard').then(setD).catch(() => {}); l(); const i = setInterval(l, 20000); return () => clearInterval(i); }, []);
@@ -1039,10 +1066,66 @@ const METHODS = [
   ['giftcard', 'Carte cadeau', 'Message expliquant comment envoyer la carte cadeau.'],
   ['iban', 'IBAN', 'Message avec le titulaire et l’IBAN.'],
 ];
-function Pay({ store, save }) {
+function Claims({ api, token, claims, reload, notify }) {
+  const [busy, setBusy] = useState('');
+  const act = async (c, ok) => {
+    if (!confirm(ok ? `As-tu bien reçu ${eur(c.price)} sur ton compte ? Le média sera envoyé.` : 'Refuser cette capture ?')) return;
+    setBusy(c.id);
+    try {
+      if (ok) await api('/ppv/' + c.id + '/paid', 'POST', { method: c.method });
+      else await api('/claims/' + c.id + '/refuse', 'POST');
+    } catch (x) { notify({ page: 'pay', name: 'Action impossible', text: x.message }); }
+    setBusy(''); reload();
+  };
+  return (
+    <>
+      <h3>Paiements à vérifier</h3>
+      {!claims.length && <p className="mute">Aucun pour l’instant.</p>}
+      {claims.map((c) => {
+        const url = apiUrl(`/api/ppv/${c.id}/proof?t=${token}&v=${c.at}`);
+        return (
+          <div className="card claim" key={c.id}>
+            <b>{c.name} : {eur(c.price)}</b>
+            <p className="mute">{METH[c.method]}, référence {c.ref}, {new Date(c.at).toLocaleString('fr-FR')}</p>
+            <a href={url} target="_blank" rel="noreferrer"><img src={url} alt="Capture du paiement" /></a>
+            <p className="mute">Une capture peut être falsifiée. Vérifie que l’argent (ou le code) est bien arrivé avant de valider.</p>
+            <div className="ppv-actions">
+              <button type="button" className="go" disabled={busy === c.id} onClick={() => act(c, true)}>Argent reçu, envoyer le média</button>
+              <button type="button" className="ghost" disabled={busy === c.id} onClick={() => act(c, false)}>Refuser</button>
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+function LinkSettings({ api }) {
+  const [f, setF] = useState(null);
+  const [msg, setMsg] = useState('');
+  useEffect(() => { api('/paylink').then(setF).catch((x) => setMsg(x.message)); }, []);
+  if (!f) return <p className="mute">{msg || 'Chargement…'}</p>;
+  const field = (k, label) => <input placeholder={label} aria-label={label} value={f[k] || ''} onChange={(e) => { setF({ ...f, [k]: e.target.value }); setMsg(''); }} />;
+  return (
+    <div className="card linkset">
+      <b>Page « Paie-moi ici maintenant »</b>
+      <p className="mute">Seuls les moyens remplis apparaissent sur la page du fan.</p>
+      {field('paypal', 'PayPal : lien paypal.me ou e-mail')}
+      {field('iban', 'IBAN')}
+      {field('holder', 'Titulaire du compte')}
+      {field('giftUrl', 'Lien d’achat de la carte cadeau (https://…)')}
+      {field('giftNote', 'Consigne carte cadeau (ex. envoie une photo avec le code visible)')}
+      {!f.publicUrl && <p className="err">PUBLIC_URL n’est pas configurée sur le serveur : les liens ne peuvent pas être créés.</p>}
+      <button type="button" className="go" onClick={() => api('/paylink', 'PUT', f).then(() => setMsg('Enregistré.')).catch((x) => setMsg(x.message))}>Enregistrer</button>
+      {msg && <p className="mute">{msg}</p>}
+    </div>
+  );
+}
+function Pay({ store, save, api, token, claims, reload, notify }) {
   return (
     <div className="sheet">
       <h2>Paiements</h2>
+      <Claims api={api} token={token} claims={claims} reload={reload} notify={notify} />
+      <LinkSettings api={api} />
       <p className="mute">Messages de paiement proposés dans les conversations.</p>
       {METHODS.map(([k, label, hint]) => (
         <div className="card" key={k}>

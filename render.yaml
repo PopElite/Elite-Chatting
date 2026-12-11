@@ -20,6 +20,12 @@ services:
         sync: false
       - key: TG_SESSION
         sync: false
+      # Paiement en Stars (facultatif) : token du robot créé avec @BotFather
+      - key: BOT_TOKEN
+        sync: false
+      # Adresse publique du serveur pour les liens de paiement (détectée seule sur Render)
+      - key: PUBLIC_URL
+        sync: false
       # URL du front Netlify, ex. https://mon-cms.netlify.app
       - key: CORS_ORIGIN
         sync: false

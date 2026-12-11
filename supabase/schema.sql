@@ -43,7 +43,7 @@ create table if not exists public.sales (
   chat_id     text not null,
   employee_id text,
   amount      numeric(12, 2) not null check (amount > 0),
-  method      text not null default 'autre' check (method in ('stars', 'giftcard', 'iban', 'autre')),
+  method      text not null default 'autre' check (method in ('stars', 'giftcard', 'iban', 'paypal', 'autre')),
   kind        text not null default 'autre' check (kind in ('abo', 'tip', 'ppv', 'live', 'autre')),
   created_at  timestamptz not null default now()
 );
@@ -52,8 +52,9 @@ create index if not exists sales_employee_idx on public.sales (employee_id);
 create index if not exists sales_chat_idx on public.sales (chat_id);
 
 -- Rend le schéma idempotent pour les bases créées avant l'ajout de ces colonnes/contraintes.
-alter table public.media add column if not exists preview_path text;
 alter table public.sales drop constraint if exists sales_employee_id_fkey;
+alter table public.sales drop constraint if exists sales_method_check;
+alter table public.sales add constraint sales_method_check check (method in ('stars', 'giftcard', 'iban', 'paypal', 'autre'));
 
 -- Métadonnées des médias. Le fichier lui-même est dans le bucket Storage "media".
 create table if not exists public.media (
@@ -65,6 +66,8 @@ create table if not exists public.media (
   size_bytes    bigint,
   created_at    timestamptz not null default now()
 );
+
+alter table public.media add column if not exists preview_path text;
 
 -- Document d'état complet de l'application (source de vérité du serveur).
 -- Les tables ci-dessus en sont un miroir pour le reporting/les requêtes SQL.

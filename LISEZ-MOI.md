@@ -165,3 +165,20 @@ Place un reverse proxy HTTPS (Caddy ou Nginx) devant le port 3000.
 - [ ] `TG_SESSION` défini sur Render
 - [ ] `GET /api/health` répond `{"ok":true,...}`
 - [ ] Test : login admin, ouverture d'une conversation, envoi d'un message
+
+## Paiement manuel par lien « Paie-moi ici maintenant »
+
+1. Dans l'onglet **Paiements**, remplis au moins un moyen (PayPal, IBAN, lien d'achat de carte cadeau). Seuls les moyens remplis apparaissent chez le fan.
+2. Définis `PUBLIC_URL` (adresse publique du serveur). Sur Render, elle est détectée automatiquement.
+3. Dans la fenêtre d'envoi d'une offre, coche **Ajouter le lien « Paie-moi ici maintenant »**. L'aperçu est alors toujours flouté.
+4. Le fan ouvre la page `/p/…`, choisit un moyen, paie, puis envoie une capture.
+5. Tu reçois une notification, et la capture apparaît dans **Paiements à vérifier**. Rien n'est débloqué tant que tu n'as pas cliqué sur « Argent reçu, envoyer le média ».
+6. Si tu utilises Supabase, relance `supabase/schema.sql` : il ajoute la méthode `paypal`.
+
+## Paiement en Stars Telegram (déblocage automatique)
+
+1. Dans Telegram, ouvre @BotFather, crée un robot (`/newbot`) et copie son token dans `BOT_TOKEN`. Donne-lui le nom et la photo de ton profil. Avec `/setdescription`, mets une phrase naturelle du type « Appuie sur Démarrer pour recevoir ton contenu ».
+2. Redémarre le serveur. Dans la fenêtre d'offre, la case **Payer en Stars Telegram** apparaît.
+3. Choisis les médias (photos ou vidéos, 10 maximum) et un prix en Stars. Le message part avec un aperçu flouté et le lien « Débloquer ici ».
+4. Le fan clique, reçoit le média verrouillé dans l'échange qui s'ouvre, paie en Stars, et le contenu se débloque. La vente est enregistrée toute seule et le chatteur est notifié.
+5. Le fan ne reçoit le contenu que depuis son propre compte. Les Stars arrivent sur le solde du robot : retrait et conditions dans les réglages Telegram du robot.
